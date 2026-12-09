@@ -93,7 +93,8 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     fault_matrix_test.rb, ldp4r-sim against ldp4rd,
                     which writes docs/fault-matrix.md, rendered by
                     fault_matrix.rb; auth_test.rb, MD5 and GTSM with
-                    FRR, read off the wire
+                    FRR, read off the wire; targeted_test.rb, targeted
+                    sessions with FRR, each side targeting
 test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     joined in memory on a manual clock; handshake.rb;
                     fake_netlink.rb, a kernel's routes in memory that
@@ -247,6 +248,11 @@ Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
   and at TTL 255. With another key FRR's kernel drops our SYNs. FRR
   sets G, but took our session's segments at TTL 64 when a break check
   sent them so: it does not drop below 255. Recorded, not chased.
+- With Targeted Hellos (step 6, test/interop/targeted_test.rb), LDP on
+  no interface: `discovery targeted-hello accept` makes FRR answer
+  ours, R set; `neighbor A targeted` makes it target us. Both bring the
+  session up, and labels go both ways. Without an adjacency of its own,
+  FRR answers our Initialization with a Notification.
 - `vtysh` answers before `ldpd` has taken its configuration, and the
   lines are lost. `test/interop/lab.rb` sends them again until
   `show running-config` has them.
@@ -293,6 +299,7 @@ sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, l
 sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/fault_matrix_test.rb # root, the kernel's MPLS, ldp4rd, ldp4r-sim
 sudo env "PATH=$PATH" ruby -I. test/interop/auth_test.rb   # root, tcpdump, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/targeted_test.rb # root, FRR's ldpd, ldp4rd
 ```
 
 `test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
@@ -404,7 +411,7 @@ pull request with its tests.
 | 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: built, on `claude/capture` |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Built on `claude/sim`; its pull request waits for step 4's |
-| 6. MD5 and GTSM, then targeted sessions | MD5 and GTSM built on `claude/auth`; targeted sessions not started |
+| 6. MD5 and GTSM, then targeted sessions | MD5 and GTSM built on `claude/auth`; targeted sessions built on `claude/targeted` |
 | 7. routescope: the integration, then its views | Not started |
 | 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
 | 9. FRR's column of the fault matrix, and the behaviours against it | Not started |

@@ -41,17 +41,17 @@ module LDP
     #   core.receive('10.1.0.2', octets)
     #   core.tick if core.next_due <= clock.now
     class Core
-      SOCKET_ACTIONS = [Lsr::SendHello, Lsr::Secure, Lsr::Connect, Lsr::Send, Lsr::Close].freeze
+      SOCKET_ACTIONS = [Lsr::SendHello, Lsr::SendTargetedHello, Lsr::Secure, Lsr::Connect, Lsr::Send, Lsr::Close].freeze
 
       # Lsr's events, as the stream's kinds.
       KIND = {
-        adjacency_up: :adjacency, adjacency_down: :adjacency,
+        adjacency_up: :adjacency, adjacency_down: :adjacency, targeted_ignored: :adjacency,
         session: :session, session_created: :session, session_deleted: :session, no_session: :session,
         label_bound: :label, label_unbound: :label, label_received: :label, label_withdrawn: :label,
         label_released: :label, labels_sent: :label, labels_exhausted: :label,
         finding: :finding
       }.freeze
-      WARN = %i[adjacency_down no_session labels_exhausted finding].freeze
+      WARN = %i[adjacency_down targeted_ignored no_session labels_exhausted finding].freeze
 
       attr_reader :config, :lsr, :kernel, :events, :clock
 
@@ -104,7 +104,7 @@ module LDP
       # show.discovery: every Hello adjacency.
       def discovery
         @lsr.adjacencies.values.map do |a|
-          { type: :link, interface: a[:interface], peer: a[:peer], source: a[:source],
+          { type: a[:type], interface: a[:interface], peer: a[:peer], source: a[:source],
             transport_address: a[:transport_address], hold_time: a[:hold_time],
             expires_in: a[:expires_at] && [a[:expires_at] - now, 0].max }
         end
@@ -167,13 +167,16 @@ module LDP
 
       def message(kind, d)
         case kind
-        when :adjacency_up then "adjacency #{d[:peer]} up on #{d[:interface]}"
-        when :adjacency_down then "adjacency #{d[:peer]} down on #{d[:interface]}: #{d[:reason]}"
+        when :adjacency_up then "adjacency #{d[:peer]} up #{where(d)}"
+        when :adjacency_down then "adjacency #{d[:peer]} down #{where(d)}: #{d[:reason]}"
+        when :targeted_ignored then "targeted hello from #{d[:source]} ignored: #{d[:reason]}"
         when :session then "#{d[:peer]} #{d[:from]} -> #{d[:to]}: #{d[:reason]}"
         when :finding then "finding from #{d[:peer] || d[:from]}: #{Array(d[:findings]).join('; ')}"
         else "#{kind.to_s.tr('_', ' ')} #{d.except(:peer).map { "#{_1} #{_2}" }.join(', ')}".strip
         end
       end
+
+      def where(d) = d[:type] == :targeted ? "targeted from #{d[:source]}" : "on #{d[:interface]}"
     end
   end
 end

@@ -69,6 +69,19 @@ class Core_Test < Test::Unit::TestCase
     assert_equal %i[adjacency forwarding label session], (kinds - [:finding]).sort
   end
 
+  # RFC 5036 2.4.2: the core hands Targeted Hellos to the sockets, and
+  # one it ignores (3.5.2.1) is on the stream, as a warning.
+  def test_targeted_hellos_reach_the_sockets
+    config = Daemon::Config.new('lsr_id' => '10.0.0.9', 'interfaces' => {}, 'targeted' => ['10.0.0.2'])
+    core = Daemon::Core.new(config: config, netlink: FakeNetlink.new, clock: Runtime::ManualClock.new)
+    assert_equal ['10.0.0.2'], core.start.grep(Lsr::SendTargetedHello).map(&:address)
+    hello = PDU.new(ldp_id: '10.0.0.5:0', messages: [{ type: :hello, message_id: 0, common_hello: { targeted: true } }])
+    core.receive_hello(nil, '10.0.0.5', hello.encode)
+    e = core.events.since(0).find { _1.data[:event] == :targeted_ignored }
+    refute_nil e, 'a Targeted Hello ignored is on the stream'
+    assert_equal [:adjacency, :warn], [e.kind, e.level]
+  end
+
   def test_the_events_in_bgp4rs_shape
     up
     e = @core.events.since(0).find { _1.kind == :session && _1.data[:to] == :operational }

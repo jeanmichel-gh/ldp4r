@@ -212,4 +212,25 @@ class Io_Test < Test::Unit::TestCase
     [peer, c, dialled].compact.each { _1.close unless _1.closed? }
   end
 
+
+  # RFC 5036 2.4.2: Targeted Hellos go unicast from the transport
+  # address, and come to it, pushed with no interface.
+  def test_targeted_hellos
+    @io.close
+    items = Queue.new
+    @io = Daemon::Io.new(interfaces: {}, transport_address: '127.0.0.9', push: ->(i) { items << i }, port: @port,
+                         targeted: true).start
+    peer = Socket.new(:INET, :DGRAM)
+    peer.bind(Addrinfo.udp('127.0.0.2', @port))
+    hello = PDU.new(ldp_id: '127.0.0.9:0', messages: [{ type: :hello, message_id: 0, common_hello: { targeted: true } }])
+    @io.act([Lsr::SendTargetedHello.new('127.0.0.2', hello)])
+    octets, from = peer.recvmsg(9000)
+    assert_equal [hello.encode, '127.0.0.9'], [octets, from.ip_address]
+    peer.send('back', 0, Addrinfo.udp('127.0.0.9', @port))
+    kind, interface, source, got = items.pop(timeout: 5)
+    assert_equal [:hello, nil, '127.0.0.2', 'back'], [kind, interface, source, got]
+  ensure
+    peer&.close
+  end
+
 end

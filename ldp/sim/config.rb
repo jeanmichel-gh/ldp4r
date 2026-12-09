@@ -36,7 +36,7 @@ module LDP
       class Error < StandardError; end
 
       KEYS = %w[api].freeze
-      DAEMON_KEYS = Daemon::Config::TOP + Daemon::Config::LATER
+      DAEMON_KEYS = Daemon::Config::TOP
 
       attr_reader :api
 

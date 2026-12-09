@@ -151,6 +151,83 @@ class Lsr_Test < Test::Unit::TestCase
     assert_equal [['hello_without_password']], acts.map { _1.data[:findings].map { |f| f[/\A\w+/] } }
   end
 
+  def t_hello(id: '10.0.0.2', hold: 0, request: true, transport: id)
+    PDU.new(ldp_id: "#{id}:0", messages: [{ type: :hello, message_id: 0,
+                                            common_hello: { hold_time: hold, targeted: true, request_targeted: request },
+                                            transport_address: transport }]).encode
+  end
+
+  def targeted_lsr(**o) = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, **o)
+
+  # RFC 5036 2.4.2 and 3.5.2: a Targeted Hello to each configured
+  # address, T and R set, with the hold time we propose.
+  def test_targeted_hellos_to_each_target
+    lsr = targeted_lsr(targeted: ['10.0.0.2'])
+    sent = lsr.start(0).grep(Lsr::SendTargetedHello)
+    assert_equal ['10.0.0.2'], sent.map(&:address)
+    c = sent.first.pdu.messages.first.common_hello
+    assert_equal [true, true, 45], [c.targeted?, c.request_targeted?, c.hold_time]
+    assert_equal '10.0.0.1', sent.first.pdu.messages.first.transport_address.address
+    assert_equal ['10.0.0.2'], lsr.tick(5).grep(Lsr::SendTargetedHello).map(&:address), 'each hello_interval'
+  end
+
+  # 3.5.2.1: acceptable from an address we send to; 0 means 45 s.
+  def test_a_targeted_hello_from_a_target_makes_an_adjacency_and_a_session
+    lsr = targeted_lsr(targeted: ['10.0.0.2'])
+    acts = lsr.receive_hello(nil, '10.0.0.2', t_hello, 0)
+    adj = lsr.adjacencies[[:targeted, '10.0.0.2:0']]
+    assert_equal [:targeted, nil, 45, '10.0.0.2'], adj.values_at(:type, :interface, :hold_time, :transport_address)
+    assert_equal %i[adjacency_up session_created], acts.grep(Lsr::Event).map(&:kind)
+    assert_empty acts.grep(Lsr::SendTargetedHello), 'we send to it already'
+    lsr.receive_hello(nil, '10.0.0.2', t_hello(hold: 30), 1)
+    assert_equal 30, lsr.adjacencies[[:targeted, '10.0.0.2:0']][:hold_time], 'the smaller'
+  end
+
+  # 3.5.2.1: from any other address, not acceptable unless configured.
+  def test_a_targeted_hello_not_accepted_is_ignored
+    lsr = targeted_lsr
+    acts = lsr.receive_hello(nil, '10.0.0.2', t_hello, 0)
+    assert_empty lsr.adjacencies
+    assert_empty lsr.sessions
+    assert_equal [:targeted_ignored], acts.map(&:kind)
+  end
+
+  # 3.5.2, R: an LSR that accepts Targeted Hellos answers one with R
+  # set, at once and each interval, R clear, while the adjacency lives.
+  def test_accept_targeted_answers_a_request
+    lsr = targeted_lsr(accept_targeted: true)
+    assert_empty lsr.start(0).grep(Lsr::SendTargetedHello), 'no target of its own'
+    acts = lsr.receive_hello(nil, '10.0.0.2', t_hello, 0)
+    answer = acts.grep(Lsr::SendTargetedHello)
+    assert_equal ['10.0.0.2'], answer.map(&:address)
+    assert_equal [true, false], answer.first.pdu.messages.first.common_hello.then { [_1.targeted?, _1.request_targeted?] }
+    assert_equal :targeted, lsr.adjacencies[[:targeted, '10.0.0.2:0']][:type]
+    assert_equal ['10.0.0.2'], lsr.tick(5).grep(Lsr::SendTargetedHello).map(&:address)
+    assert_empty lsr.receive_hello(nil, '10.0.0.2', t_hello, 6).grep(Lsr::SendTargetedHello), 'answered already'
+    # The adjacency goes after its hold time: no more answers, and the
+    # session goes with it (2.5.5).
+    out = lsr.tick(6 + 45)
+    assert_include out.grep(Lsr::Event).map(&:kind), :session_deleted
+    assert_empty lsr.tick(60).grep(Lsr::SendTargetedHello)
+    # A Hello with R clear gets no answer.
+    lsr2 = targeted_lsr(accept_targeted: true)
+    assert_empty lsr2.receive_hello(nil, '10.0.0.2', t_hello(request: false), 0).grep(Lsr::SendTargetedHello)
+  end
+
+  # A peer with a link and a targeted adjacency keeps its session while
+  # either lives; GTSM follows its Link Hellos.
+  def test_link_and_targeted_adjacencies_of_one_peer
+    lsr = targeted_lsr(targeted: ['10.0.0.2'])
+    lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true), 0)
+    acts = lsr.receive_hello(nil, '10.0.0.2', t_hello, 1)
+    assert_empty acts.grep(Lsr::Secure), 'the targeted adjacency leaves GTSM as it was'
+    assert_equal 2, lsr.adjacencies.size
+    assert lsr.sessions['10.0.0.2:0'].gtsm
+    lsr.tick(15)
+    assert_equal [[:targeted, '10.0.0.2:0']], lsr.adjacencies.keys, 'the link adjacency went'
+    refute_nil lsr.sessions['10.0.0.2:0'], 'the session stays on the targeted one'
+  end
+
   def test_the_smaller_hello_hold_time
     lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, hello_hold_time: 30)
     hello = PDU.new(ldp_id: '10.0.0.2:0', messages: [{ type: :hello, message_id: 0, common_hello: { hold_time: 45 } }])

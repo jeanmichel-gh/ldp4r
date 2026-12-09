@@ -34,6 +34,11 @@ module LDP
     #   joined to 224.0.0.2, all routers on this subnet (RFC 5036 2.4.1).
     #   Hellos go with TTL 1 (RFC 6720 2.2); the TTL of each Hello read
     #   comes with it;
+    # - with targeted:, a UDP socket on the transport address, port 646,
+    #   no device: Targeted Hellos go from it, unicast (2.4.2), and come
+    #   to it, pushed with no interface. One the kernel gives an
+    #   interface's socket instead is a Targeted Hello all the same: the
+    #   Lsr reads T;
     # - one TCP listener on the transport address, port 646, and a
     #   connection from it for each session we open (2.5.2);
     # - each session's protection, from the Lsr's Secure (Protect): its
@@ -71,8 +76,9 @@ module LDP
       # hello_to: where Hellos go: 224.0.0.2, or a unicast address. To
       #           a unicast address, the UDP socket is bound to the
       #           interface's address and joins no group.
+      # targeted: open the socket for Targeted Hellos.
       def initialize(interfaces:, transport_address:, push:, logger: ->(_l, _m) {}, port: PDU::PORT, device: true,
-                     hello_to: GROUP)
+                     hello_to: GROUP, targeted: false)
         @interfaces = interfaces
         @transport = transport_address
         @push = push
@@ -80,6 +86,7 @@ module LDP
         @port = port
         @device = device
         @hello_to = hello_to
+        @targeted = targeted
         @multicast = IPAddr.new('224.0.0.0/4').include?(IPAddr.new(hello_to))
         @udp = {}
         @conns = {}
@@ -91,6 +98,7 @@ module LDP
 
       def start
         @interfaces.each { |name, address| @udp[name] = udp(name, address) }
+        @targeted_udp = targeted_udp if @targeted
         @server = TCPServer.new(@transport, @port)
         @threads << Thread.new { accept_loop }
         self
@@ -98,7 +106,7 @@ module LDP
 
       def close
         @threads.each(&:kill)
-        (@udp.values + @conns.values + [@server]).compact.each { _1.close unless _1.closed? }
+        (@udp.values + @conns.values + [@server, @targeted_udp]).compact.each { _1.close unless _1.closed? }
         @conns.clear
       end
 
@@ -107,6 +115,7 @@ module LDP
         actions.each do |a|
           case a
           when Lsr::SendHello then hello(a)
+          when Lsr::SendTargetedHello then targeted_hello(a)
           when Lsr::Secure then secure(a)
           when Lsr::Connect then connect(a.address)
           when Lsr::Send then write(a.address, a.pdu.encode)
@@ -153,6 +162,26 @@ module LDP
         s.setsockopt(:IP, :RECVTTL, true)
         @threads << Thread.new { hello_loop(name, address, s) }
         s
+      end
+
+      def targeted_udp
+        s = Socket.new(:INET, :DGRAM)
+        s.setsockopt(:SOCKET, :REUSEADDR, true)
+        s.bind(Addrinfo.udp(@transport, @port))
+        s.setsockopt(:IP, :RECVTTL, true)
+        @threads << Thread.new { hello_loop(nil, @transport, s) }
+        s
+      end
+
+      def targeted_hello(a)
+        if @targeted_udp.nil?
+          @log.call(:warn, "targeted hello to #{a.address}: no socket for it (Io's targeted:)")
+          return
+        end
+
+        @targeted_udp.send(a.pdu.encode, 0, Addrinfo.udp(a.address, @port))
+      rescue SystemCallError => e
+        @log.call(:warn, "targeted hello to #{a.address}: #{e.message}")
       end
 
       def hello_loop(name, address, sock)

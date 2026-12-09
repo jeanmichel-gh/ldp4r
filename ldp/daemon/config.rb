@@ -48,16 +48,18 @@ module LDP
     #   passwords:                   # LSR ID: TCP MD5 key (RFC 5036 2.9.2)
     #     10.0.0.2: sekrit
     #   gtsm: true                   # G in Link Hellos (RFC 6720 2.2), the default
+    #   targeted: [10.0.0.4]         # Targeted Hellos to these (2.4.2)
+    #   accept_targeted: false       # take them from any address, and answer
+    #   targeted_hold_time: 45       # 3.5.2's default for Targeted Hellos
     #
     # With any password, Hellos from an LSR without one are ignored
-    # (2.9.2), so every neighbor needs one. Targeted neighbors come
-    # later in step 6; until then the file refuses them, saying so.
+    # (2.9.2), so every neighbor needs one.
     class Config
       class Error < StandardError; end
 
       TOP = %w[socket lsr_id transport_address interfaces addresses hello_interval hello_hold_time keepalive_time
-               control fecs igp_protocols labels other_labels passwords gtsm].freeze
-      LATER = %w[targeted accept_targeted].freeze
+               control fecs igp_protocols labels other_labels passwords gtsm targeted accept_targeted
+               targeted_hold_time].freeze
       RANGE = %w[name first last].freeze
       DEFAULT_SOCKET = '@ldp4rd'
       DEFAULT_LABELS = (24_000..31_999).freeze
@@ -69,7 +71,8 @@ module LDP
       PROTOCOLS = { 'isis' => 187, 'ospf' => 188, 'bgp' => 186, 'rip' => 189, 'static' => 4, 'kernel' => 2 }.freeze
 
       attr_reader :socket, :lsr_id, :transport_address, :interfaces, :addresses, :hello_interval, :hello_hold_time,
-                  :keepalive_time, :control, :fecs, :igp_protocols, :labels, :other_labels, :passwords, :gtsm
+                  :keepalive_time, :control, :fecs, :igp_protocols, :labels, :other_labels, :passwords, :gtsm,
+                  :targeted, :accept_targeted, :targeted_hold_time
 
       def self.load(path)
         new(YAML.safe_load(File.read(path), filename: path) || {})
@@ -86,9 +89,6 @@ module LDP
         raise Error, 'the file is not a YAML mapping' unless hash.is_a?(Hash)
 
         h = hash.transform_keys(&:to_s)
-        later = h.keys & LATER
-        raise Error, "#{later.join(', ')} not built yet: targeted sessions come later in step 6" unless later.empty?
-
         refuse(h.keys - TOP, 'key')
         @socket = (h['socket'] || DEFAULT_SOCKET).to_s
         @lsr_id = address(h['lsr_id'] || raise(Error, 'lsr_id is needed'), 'lsr_id')
@@ -107,6 +107,14 @@ module LDP
         @gtsm = h.fetch('gtsm', true)
         raise Error, "gtsm is true or false, not #{@gtsm.inspect}" unless [true, false].include?(@gtsm)
 
+        @targeted = Array(h['targeted']).map { address(_1, 'targeted') }.uniq
+        @accept_targeted = h.fetch('accept_targeted', false)
+        unless [true, false].include?(@accept_targeted)
+          raise Error, "accept_targeted is true or false, not #{@accept_targeted.inspect}"
+        end
+
+        @targeted_hold_time = seconds(h, 'targeted_hold_time', 45)
+
         check_block
       end
 
@@ -115,7 +123,8 @@ module LDP
         { lsr_id: @lsr_id, transport_address: @transport_address, interfaces: @interfaces, addresses: @addresses,
           hello_interval: @hello_interval, hello_hold_time: @hello_hold_time, keepalive_time: @keepalive_time,
           control: @control, fecs: @fecs, igp_protocols: @igp_protocols, labels: @labels, passwords: @passwords,
-          gtsm: @gtsm }
+          gtsm: @gtsm, targeted: @targeted, accept_targeted: @accept_targeted,
+          targeted_hold_time: @targeted_hold_time }
       end
 
       # net.mpls.platform_labels must take the whole block: the kernel
@@ -134,7 +143,8 @@ module LDP
           keepalive_time: @keepalive_time, control: @control, fecs: @fecs, igp_protocols: @igp_protocols,
           labels: { first: @labels.first, last: @labels.last },
           other_labels: @other_labels.map { { name: _1[:name], first: _1[:range].first, last: _1[:range].last } },
-          passwords: @passwords, gtsm: @gtsm }
+          passwords: @passwords, gtsm: @gtsm, targeted: @targeted, accept_targeted: @accept_targeted,
+          targeted_hold_time: @targeted_hold_time }
       end
 
       private

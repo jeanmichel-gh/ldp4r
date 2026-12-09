@@ -67,6 +67,8 @@ jobs:
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/capture_test.rb
       - name: MD5 and GTSM with FRR, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/auth_test.rb
+      - name: Targeted sessions with FRR, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/targeted_test.rb
       - name: The fault matrix, ldp4r-sim against ldp4rd, as root
         # Our receiver's column, required. FRR's is step 9.
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/fault_matrix_test.rb

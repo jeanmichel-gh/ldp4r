@@ -52,6 +52,11 @@ module LDP
       def to_s = "hello on #{interface}"
     end
 
+    # A Targeted Hello to address, port 646 (RFC 5036 2.4.2).
+    SendTargetedHello = Struct.new(:address, :pdu) do
+      def to_s = "targeted hello to #{address}: #{pdu}"
+    end
+
     # Open a TCP connection to address port 646 for peer.
     Connect = Struct.new(:peer, :address) do
       def to_s = "connect to #{peer} at #{address}"
@@ -103,6 +108,7 @@ module LDP
     # RFC 5036 3.5.2: a Hold Time of 0 means 15 s for a Link Hello, and
     # 0xffff means infinite.
     LINK_HOLD_DEFAULT = 15
+    TARGETED_HOLD_DEFAULT = 45
     INFINITE = 0xffff
     IMPLICIT_NULL = 3
     MAIN = 254
@@ -136,9 +142,15 @@ module LDP
     # passwords           LSR ID => its TCP MD5 key. With any, Hellos
     #                     from an LSR without one are ignored (RFC 5036
     #                     2.9.2)
+    # targeted            addresses to send Targeted Hellos to, with R
+    #                     set (2.4.2, 3.5.2)
+    # accept_targeted     take Targeted Hellos from any address, and
+    #                     answer one with R set (3.5.2, 3.5.2.1)
+    # targeted_hold_time  the hold time we propose in Targeted Hellos
     def initialize(lsr_id:, transport_address: lsr_id, interfaces: {}, addresses: [], hello_interval: 5,
                    hello_hold_time: 15, keepalive_time: 180, control: :independent, labels: 24_000..31_999,
-                   fecs: :host, igp_protocols: IGP_PROTOCOLS, policy: :rfc, gtsm: true, passwords: {})
+                   fecs: :host, igp_protocols: IGP_PROTOCOLS, policy: :rfc, gtsm: true, passwords: {}, targeted: [],
+                   accept_targeted: false, targeted_hold_time: TARGETED_HOLD_DEFAULT)
       raise ArgumentError, "control is :independent or :ordered, not #{control.inspect}" unless %i[independent ordered].include?(control)
       raise ArgumentError, "fecs is :host or :all, not #{fecs.inspect}" unless %i[host all].include?(fecs)
 
@@ -159,6 +171,11 @@ module LDP
       @policy = policy
       @gtsm = gtsm
       @passwords = passwords.transform_keys(&:to_s).freeze
+      @targets = targeted.map(&:to_s).uniq.freeze
+      @accept_targeted = accept_targeted
+      @targeted_hold_time = targeted_hold_time
+      # Addresses we answer, as asked by R, while their adjacency lives.
+      @answering = {}
       @hello_at = nil
       @adjacencies = {}
       @sessions = {}
@@ -180,6 +197,8 @@ module LDP
     end
 
     # A Hello from the UDP socket of interface. ttl is the received TTL.
+    # A Targeted Hello may come on any socket, and interface is then
+    # not its adjacency's: it is the peer's, by address (2.4.2).
     def receive_hello(interface, source, octets, now, ttl: nil)
       pdu = PDU.new(octets)
       found = Validation.check(pdu, transport: :udp, ttl: ttl, no_password: no_password?(pdu.ldp_id))
@@ -190,18 +209,37 @@ module LDP
       peer = pdu.ldp_id
       return out if peer == @ldp_id
 
-      # 3.5.2: the smaller of the two hold times, 0 meaning the default.
-      theirs = hello.common_hello.hold_time
-      theirs = LINK_HOLD_DEFAULT if theirs.zero?
-      hold = [theirs, @hello_hold_time].min
+      common = hello.common_hello
       address = hello.transport_address&.address || source
-      key = [interface, peer]
+      targeted = common.targeted?
+      if targeted
+        # 3.5.2.1: acceptable when we accept Targeted Hellos, or send
+        # them to this address.
+        unless @accept_targeted || target?(source, address)
+          return out << Event.new(:targeted_ignored, { peer: peer, source: source,
+                                                       reason: 'not configured to accept Targeted Hellos from it' })
+        end
+
+        # 3.5.2, R: answer with Targeted Hellos of our own.
+        if common.request_targeted? && !target?(source, address) && !@answering.key?(source)
+          @answering[source] = true
+          out << targeted_hello(source)
+        end
+      end
+      # 3.5.2: the smaller of the two hold times, 0 meaning the default.
+      theirs = common.hold_time
+      theirs = (targeted ? TARGETED_HOLD_DEFAULT : LINK_HOLD_DEFAULT) if theirs.zero?
+      hold = [theirs, targeted ? @targeted_hold_time : @hello_hold_time].min
+      key = targeted ? [:targeted, peer] : [interface, peer]
       fresh = !@adjacencies.key?(key)
       # RFC 6720 2.1: G means something in a Link Hello only.
-      @adjacencies[key] = { interface: interface, peer: peer, source: source, transport_address: address,
-                            hold_time: hold, expires_at: hold == INFINITE ? nil : now + hold,
-                            gtsm: hello.common_hello.gtsm? && !hello.common_hello.targeted? }
-      out << Event.new(:adjacency_up, { interface: interface, peer: peer, source: source, hold_time: hold }) if fresh
+      @adjacencies[key] = { type: targeted ? :targeted : :link, interface: targeted ? nil : interface, peer: peer,
+                            source: source, transport_address: address, hold_time: hold,
+                            expires_at: hold == INFINITE ? nil : now + hold, gtsm: common.gtsm? && !targeted }
+      if fresh
+        out << Event.new(:adjacency_up, { type: @adjacencies[key][:type], interface: @adjacencies[key][:interface],
+                                          peer: peer, source: source, hold_time: hold })
+      end
       session = @sessions[peer]
       if session.nil?
         role = Session.role(@transport_address, address)
@@ -319,8 +357,21 @@ module LDP
                                                                   common_hello: { hold_time: @hello_hold_time,
                                                                                   gtsm: @gtsm },
                                                                   transport_address: @transport_address }]))
-      end
+      end + (@targets + @answering.keys).uniq.map { targeted_hello(_1) }
     end
+
+    # 3.5.2: T set; R set to the addresses we chose, so they answer.
+    # Sent each hello_interval, within a third of its hold time
+    # (3.5.2.1) at the defaults.
+    def targeted_hello(address)
+      SendTargetedHello.new(address, PDU.new(ldp_id: @ldp_id, messages: [{ type: :hello, message_id: 0,
+                                                                           common_hello: { hold_time: @targeted_hold_time,
+                                                                                           targeted: true,
+                                                                                           request_targeted: @targets.include?(address) },
+                                                                           transport_address: @transport_address }]))
+    end
+
+    def target?(*addresses) = addresses.any? { @targets.include?(_1) }
 
     # RFC 5036 2.9.2: with MD5 configured, Hellos from an LSR without a
     # password are ignored.
@@ -334,7 +385,9 @@ module LDP
     # the session goes to the sockets.
     def secure(session)
       password = @passwords[session.peer_id.split(':').first]
-      adj = @adjacencies.values.select { _1[:peer] == session.peer_id }
+      # Link adjacencies only: a Targeted Hello's G means nothing (6720
+      # 2.1), and a peer with a link adjacency is one hop away.
+      adj = @adjacencies.values.select { _1[:peer] == session.peer_id && _1[:type] != :targeted }
       gtsm = @gtsm && !adj.empty? && adj.all? { _1[:gtsm] }
       auth = password ? :md5 : nil
       first = session.gtsm.nil?
@@ -351,7 +404,9 @@ module LDP
     # goes, with a Notification.
     def adjacency_down(key, now)
       a = @adjacencies.delete(key)
-      out = [Event.new(:adjacency_down, { interface: a[:interface], peer: a[:peer], reason: 'hold time expired' })]
+      @answering.delete(a[:source]) if a[:type] == :targeted
+      out = [Event.new(:adjacency_down, { type: a[:type], interface: a[:interface], peer: a[:peer],
+                                          source: a[:source], reason: 'hold time expired' })]
       return out if @adjacencies.keys.any? { _1[1] == a[:peer] }
 
       s = @sessions[a[:peer]] or return out

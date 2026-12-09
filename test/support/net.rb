@@ -146,6 +146,10 @@ class TestNet
         source = lsr.interfaces[act.interface]
         enqueue(name, @lsrs[name].receive_hello(iface, source, act.pdu.encode, @now))
       end
+    when LDP::Lsr::SendTargetedHello
+      # Routed to whichever LSR has that transport address, from ours.
+      to = name_at(act.address) or return
+      enqueue(to, @lsrs[to].receive_hello(nil, lsr.transport_address, act.pdu.encode, @now))
     when LDP::Lsr::Connect
       to = name_at(act.address)
       if to.nil?

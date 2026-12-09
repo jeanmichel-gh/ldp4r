@@ -46,13 +46,35 @@ other_labels:                    # every other writer's range in the namespace
 passwords:                       # LSR ID: its TCP MD5 key, 1 to 80 octets
   10.0.0.2: sekrit
 gtsm: true                       # the default
+targeted: [10.0.0.4]             # Targeted Hellos to these addresses
+accept_targeted: false           # take them from any address, and answer
+targeted_hold_time: 45           # the default for Targeted Hellos
 ```
 
 The label block must not overlap any range in `other_labels`. The
 kernel does not guard its label table by protocol, so the block is the
 only thing that keeps ldp4rd's label routes apart from another
-daemon's. Targeted sessions come later in step 6; until then the file
-refuses `targeted` and `accept_targeted`.
+daemon's.
+
+## Targeted sessions
+
+A session with an LSR that is not on a shared link, as an L3VPN's PE
+pair needs: Extended Discovery, RFC 5036 2.4.2.
+
+- ldp4rd sends a Targeted Hello to each address in `targeted`, each
+  `hello_interval`, with T and R set: R asks the other side to answer
+  (3.5.2). They go unicast to port 646, from the transport address.
+- It takes a Targeted Hello from an address in `targeted`, or from any
+  address with `accept_targeted: true` (3.5.2.1). It ignores any other,
+  with a warning on the event stream.
+- With `accept_targeted: true`, a Targeted Hello with R set is answered
+  by ldp4rd's own, R clear, while its adjacency lives.
+- The hold time is the smaller of the two proposed. 0 means 45 s
+  (3.5.2). `targeted_hold_time` is ours.
+- A peer with a link adjacency and a targeted one has one session. It
+  stays while either adjacency lives. GTSM follows the Link Hellos
+  only: G means nothing in a Targeted Hello (RFC 6720 2.1).
+- `show.discovery` gives each adjacency's type, `link` or `targeted`.
 
 ## MD5 and GTSM
 

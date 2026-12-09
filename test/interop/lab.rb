@@ -107,7 +107,9 @@ class Lab
   # +routes+: prefixes FRR routes to us, so it has a FEC for each.
   # +beyond+: prefixes FRR routes on, away from us, through a dummy link
   # (BEYOND_IF, BEYOND_VIA), so it binds a label of its own for each.
-  def start(ours:, routes: [], beyond: [])
+  # +ldp_interfaces+: FRR's interfaces with LDP, when not the default;
+  # [] for Extended Discovery only.
+  def start(ours:, routes: [], beyond: [], ldp_interfaces: nil)
     cleanup
     sh "ip netns add #{@ours_ns}"
     sh "ip -n #{@ours_ns} link set lo up"
@@ -122,7 +124,7 @@ class Lab
       beyond.each { frr_sh "ip route add #{_1} via #{BEYOND_VIA} dev #{BEYOND_IF}" }
     end
     start_frr_daemons
-    configure_ldp(beyond.empty? ? [IF] : [IF, BEYOND_IF])
+    configure_ldp(ldp_interfaces || (beyond.empty? ? [IF] : [IF, BEYOND_IF]))
     self
   end
 

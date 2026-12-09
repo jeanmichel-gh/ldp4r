@@ -40,12 +40,12 @@ class Routers_Test < Test::Unit::TestCase
 
   def route(via, dev, metric: 30) = R.new(prefix: FEC, metric: metric, protocol: 188, next_hops: [H.new(via: via, dev: dev)])
 
-  def square
+  def square(a: {}, d: {})
     net = TestNet.new
-    net.add(:a, Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'ab' => '10.12.0.1', 'ac' => '10.13.0.1' }))
+    net.add(:a, Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'ab' => '10.12.0.1', 'ac' => '10.13.0.1' }, **a))
     net.add(:b, Lsr.new(lsr_id: '10.0.0.2', interfaces: { 'ab' => '10.12.0.2', 'bd' => '10.24.0.2' }))
     net.add(:c, Lsr.new(lsr_id: '10.0.0.3', interfaces: { 'ac' => '10.13.0.3', 'cd' => '10.34.0.3' }))
-    net.add(:d, Lsr.new(lsr_id: '10.0.0.4', interfaces: { 'bd' => '10.24.0.4', 'cd' => '10.34.0.4' }))
+    net.add(:d, Lsr.new(lsr_id: '10.0.0.4', interfaces: { 'bd' => '10.24.0.4', 'cd' => '10.34.0.4' }, **d))
     net.link(:ab, [:a, 'ab'], [:b, 'ab'])
     net.link(:ac, [:a, 'ac'], [:c, 'ac'])
     net.link(:bd, [:b, 'bd'], [:d, 'bd'])
@@ -62,6 +62,26 @@ class Routers_Test < Test::Unit::TestCase
     net = square
     pairs = { a: 2, b: 2, c: 2, d: 2 }
     pairs.each { |n, count| assert_equal count, net.lsrs[n].sessions.values.count(&:operational?), n.to_s }
+  end
+
+  # RFC 5036 2.4.2: A and D are not adjacent. A sends Targeted Hellos
+  # to D, which accepts them and answers; their session comes up beside
+  # the link sessions, and A holds D's own label for D's FEC, as an
+  # L3VPN's PE pair needs.
+  def test_a_targeted_session_between_lsrs_not_adjacent
+    net = square(a: { targeted: ['10.0.0.4'] }, d: { accept_targeted: true })
+    a = net.lsrs[:a]
+    d = net.lsrs[:d]
+    assert a.sessions['10.0.0.4:0']&.operational?, 'A and D have a session'
+    assert_equal [[:targeted, '10.0.0.4:0']], a.adjacencies.keys.select { _1[1] == '10.0.0.4:0' }
+    assert_equal :targeted, d.adjacencies[[:targeted, '10.0.0.1:0']][:type]
+    assert_equal %w[10.0.0.2:0 10.0.0.3:0 10.0.0.4:0], a.sessions.keys.sort
+    assert_equal d.bindings.dig(FEC, :local_label) || 3, a.bindings.dig(FEC, :remote, '10.0.0.4:0')
+
+    plain = square
+    assert_nil plain.lsrs[:a].sessions['10.0.0.4:0'], 'no targeted session unless asked'
+    refused = square(a: { targeted: ['10.0.0.4'] })
+    assert_nil refused.lsrs[:a].sessions['10.0.0.4:0'], 'D does not accept Targeted Hellos'
   end
 
   def test_the_label_path

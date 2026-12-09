@@ -63,9 +63,20 @@ class Config_Test < Test::Unit::TestCase
     refused(/unknown labels key size/, labels: { 'first' => 1000, 'last' => 2000, 'size' => 3 })
   end
 
-  def test_targeted_keys_are_refused_saying_so
-    refused(/targeted not built yet.*later in step 6/, targeted: ['10.0.0.9'])
-    refused(/accept_targeted not built yet/, accept_targeted: true)
+  # RFC 5036 2.4.2 and 3.5.2: addresses to send Targeted Hellos to,
+  # whether to accept them from any, and the hold time proposed.
+  def test_targeted
+    c = config
+    assert_equal [[], false, 45], [c.targeted, c.accept_targeted, c.targeted_hold_time]
+    c = config(targeted: ['10.0.0.4', '10.0.0.4'], accept_targeted: true, targeted_hold_time: 90,
+               interfaces: { 'e0' => '10.1.0.1' })
+    assert_equal [['10.0.0.4'], true, 90], c.lsr_options.values_at(:targeted, :accept_targeted, :targeted_hold_time)
+    sent = LDP::Lsr.new(**c.lsr_options).start(0).grep(LDP::Lsr::SendTargetedHello)
+    assert_equal [['10.0.0.4', 90]], sent.map { [_1.address, _1.pdu.messages.first.common_hello.hold_time] }
+    assert_equal c.to_hash, Config.new(YAML.safe_load(YAML.dump(JSON.parse(JSON.dump(c.to_hash))))).to_hash
+    refused(/targeted "x" is not an IPv4 address/, targeted: ['x'])
+    refused(/accept_targeted is true or false/, accept_targeted: 'yes')
+    refused(/targeted_hold_time 0 is not a whole number/, targeted_hold_time: 0)
   end
 
   # RFC 5036 2.9.2 and RFC 6720 2.2: a key per LSR ID, and G on unless

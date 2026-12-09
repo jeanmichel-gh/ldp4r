@@ -102,7 +102,8 @@ module LDP
         logs = log_events(core.events, logger)
         runner = nil
         io = Io.new(interfaces: config.interfaces, transport_address: config.transport_address,
-                    push: ->(item) { runner.push(item) }, logger: logger)
+                    push: ->(item) { runner.push(item) }, logger: logger,
+                    targeted: !config.targeted.empty? || config.accept_targeted)
         runner = Runner.new(core: core, io: io, routes: -> { netlink.igp_routes })
         api.runner = runner
         warn_mpls_input(config, logger)
