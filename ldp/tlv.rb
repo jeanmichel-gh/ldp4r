@@ -97,9 +97,11 @@ module LDP
         tlvs = []
         at = 0
         while octets.bytesize - at >= 4
-          tlv = TLV.new(octets.byteslice(at..))
-          tlvs << tlv
-          at += tlv.encode.bytesize
+          # The container delimits: each TLV gets its Length's octets,
+          # or what is left (3.3).
+          take = [4 + octets.byteslice(at + 2, 2).unpack1('n'), octets.bytesize - at].min
+          tlvs << TLV.new(octets.byteslice(at, take))
+          at += take
         end
         [tlvs, Codec.binary(octets.byteslice(at..) || '')]
       end
@@ -166,7 +168,7 @@ module LDP
 
     # The Length field as it goes out.
     def length
-      @length || value.bytesize
+      @length || Codec.computed("#{self.class.title} TLV length", value.bytesize, Codec::U16)
     end
 
     def encode
@@ -235,7 +237,9 @@ module LDP
       @u = (t & 0x8000) != 0
       @f = (t & 0x4000) != 0
       parse_type(t & 0x3fff)
-      v = Codec.binary(octets.byteslice(4, len) || '')
+      # Every octet given is kept, past the Length too: a TLV built short
+      # comes back as built. A container hands each TLV only its own.
+      v = Codec.binary(octets.byteslice(4..) || '')
       @length = len unless len == v.bytesize
       fields = decode(v)
       set_fields(fields || {})

@@ -54,23 +54,57 @@ ldp/framer.rb       LDP::Framer: whole PDUs out of a TCP stream
 ldp/validation.rb   LDP::Validation: the receive rules, by finding
 ldp/session.rb      LDP::Session: one peer, the state machine of 2.5.4
 ldp/lsr.rb          LDP::Lsr: adjacencies, sessions, the label base
-ldp/fault.rb        LDP::Fault: the catalog of crafted messages
-ldp/behaviour.rb    LDP::Behaviour: peers that misbehave over time
-ldp/runtime/        the clock and the scheduler, as bfd4r's
-ldp/daemon/         ldp4rd and ldp4r-cli
-ldp/sim/            ldp4r-sim
-exe/                the programs
+ldp/fault.rb        LDP::Fault: the catalog of crafted PDUs, one per
+                    Validation finding, and crafting helpers
+ldp/behaviour.rb    LDP::Behaviour: a peer that misbehaves over time,
+                    an Lsr inside, on one of seven scripts
+ldp/runtime/        the clock (step 2) and the scheduler, as bfd4r's
+ldp/daemon/         ldp4rd and ldp4r-cli: config.rb, the file;
+                    events.rb, the stream, as bfd4r's; kernel.rb,
+                    what to write to the kernel; netlink.rb, how;
+                    core.rb, an Lsr with those, no socket or thread;
+                    io.rb, the sockets; protect.rb, TCP MD5 and
+                    GTSM on them, as bgp4rd's; runner.rb, the one
+                    thread; api.rb, client.rb and cli.rb, as bfd4r's;
+                    server.rb, the program
+ldp/logging.rb      log lines, as bfd4r's
+ldp/capture.rb      ldp4r capture: tcpdump, one JSON line per frame
+ldp/capture/        pcap.rb, the reader; frame.rb, a frame's layers;
+                    stream.rb, PDUs out of TCP segments with spans and
+                    pieces; dissect.rb, a PDU's fields; field.rb
+ldp/sim/            ldp4r-sim: injector.rb, the peer and what it
+                    sends, the Runner's core; http.rb, the API, as
+                    bfd4r-sim's; config.rb, the file; server.rb, the
+                    program
+exe/                the programs: ldp4rd, ldp4r-cli, ldp4r, ldp4r-sim
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
-test/functional/    the functional tier: programs in one process
+test/functional/    the functional tier, in one process on a manual
+                    clock: our Lsr against each behaviour and each
+                    fault, and four Lsrs in a square
 test/interop/       the interop tier: against FRR's ldpd, root.
                     lab.rb sets up the namespaces or the container,
                     peer.rb is a scripted peer on the codec alone,
-                    wire_test.rb the test
-test/support/       helpers for the tests
+                    wire_test.rb its test; lsr_driver.rb runs an
+                    LDP::Lsr on sockets, lsr_test.rb its test;
+                    kernel_test.rb, ldp4rd's writes against the
+                    kernel; daemon_test.rb, ldp4rd against FRR;
+                    capture_test.rb, ldp4r capture on a live session;
+                    fault_matrix_test.rb, ldp4r-sim against ldp4rd,
+                    which writes docs/fault-matrix.md, rendered by
+                    fault_matrix.rb; auth_test.rb, MD5 and GTSM with
+                    FRR, read off the wire; targeted_test.rb, targeted
+                    sessions with FRR, each side targeting
+test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
+                    joined in memory on a manual clock; handshake.rb;
+                    fake_netlink.rb, a kernel's routes in memory that
+                    answers as the measured kernel did; core_net.rb,
+                    a daemon core in net.rb; frames.rb, Ethernet
+                    frames and pcap files for the capture tests;
+                    sim_net.rb, ldp4r-sim's injector beside an Lsr
 test/fixtures/      captures of FRR's ldpd
-docs/               building-objects.md, then daemon.md, sim.md,
-                    capture.md, fault-matrix.md
+docs/               building-objects.md, daemon.md, capture.md,
+                    sim.md; fault-matrix.md, generated
 ```
 
 ## Conventions
@@ -90,6 +124,13 @@ docs/               building-objects.md, then daemon.md, sim.md,
   or TLV is kept with its octets and its U and F bits. A length that
   lies is kept as it came. `encode` gives back what arrived, byte for
   byte.
+  - An object read alone, or copied, keeps every octet it is given,
+    past its own length too. A container hands each part only the
+    octets its length gives it: `PDU#parse`, `TLV.parse_all`,
+    `FEC.parse_all`.
+  - A length the codec works out must fit its field, or it raises.
+    An explicit `length:` is sent as given. The catalog test compares
+    octets every way in and inside each container.
 - **Every class is built four ways:** from field values, a hash, its
   wire bytes or another instance. `encode` returns wire bytes,
   `to_hash` a hash that round trips through `new`, `to_s` tcpdump's
@@ -148,8 +189,32 @@ From the design, and the reason for most of ldp4rd's care:
 - Protocol 193 (`ldp`) has one owner per network namespace: ldp4rd
   holds the abstract Unix socket `\0ldp4r-proto-193` while it runs, and
   never runs beside FRR's `ldpd` or another ldp4rd.
-- The IGP's route is never touched. ldp4rd never sends a route
-  `replace`: a delete qualified by protocol 193, then an exclusive add.
+- The IGP's route is never touched. ldp4rd never sends a `replace` for
+  an IPv4 overlay: a delete qualified by protocol 193, then an
+  exclusive add. This rule has no exception.
+- **The one exception is a label route inside ldp4rd's exclusive
+  block**, changed with `NLM_F_REPLACE` in one step. The block must be
+  ldp4rd's alone in the network namespace, because nothing else guards
+  it. Linux (net/mpls/af_mpls.c, owner's review of step 4a) selects a
+  label route by its incoming label within the namespace, and the
+  route's protocol does not guard a replace or a delete:
+  - `mpls_route_add` builds the new route, then `mpls_route_update`
+    swaps it into the label's slot with one `rcu_assign_pointer`. So a
+    replace leaves no empty slot, and a delete then an add would.
+  - `NLM_F_REPLACE` only asks that a route be there; `rt_protocol` is
+    never compared. `mpls_route_del` empties the slot whatever its
+    protocol, and answers 0 even when it was empty (measured too, in
+    test/interop/kernel_test.rb).
+  - A replace the kernel refuses leaves the old route in the slot
+    (measured: out label 3, "Implicit NULL Label (3) can not be used
+    in encapsulation"). The writer keeps the old route as installed,
+    does not try the refused one again until the route changes, and
+    deletes the old one when its FEC goes.
+
+  So the exception holds only while the block is exclusive: ldp4rd
+  refuses to start on a block that overlaps another writer's range, or
+  with another protocol's label route inside it. A label write outside
+  the block raises, whatever asked for it.
 
 ## Other daemons are for interop
 
@@ -167,6 +232,30 @@ Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
   0, and carries the capabilities 0x0506, 0x050B and 0x0603 with U set.
 - It sends no End-of-LIB notification, though both sides announce
   0x0603.
+- Against an `LDP::Lsr` (step 2): it binds our loopback with a label
+  of its own that pops to us, keeps our label for its own loopback
+  (`inUse` 0), and maps its own loopback and the link with implicit
+  null.
+- It binds implicit null for a route whose next hop is on a link
+  without LDP, as an egress would, and a label of its own once LDP runs
+  on that link (step 4b). `test/interop/lab.rb` runs LDP on its dummy
+  link for that.
+- Against `ldp4rd` (step 4b): the session comes up with `ldp4rd`
+  active; FRR uses our implicit null for our loopback, and our overlay
+  pushes FRR's label at the IGP's metric minus one.
+- With MD5 and GTSM (step 6, test/interop/auth_test.rb): the session
+  comes up with `neighbor A password`, every segment both ways signed
+  and at TTL 255. With another key FRR's kernel drops our SYNs. FRR
+  sets G. As the passive side it took our session's segments at TTL 64
+  when a break check sent them so: it does not drop below 255 there.
+  As the active side it does: a SYN-ACK at TTL 64 is dropped, and its
+  connection stays in SYN-SENT (PR #2's review, lsr_test.rb's passive
+  case, whose driver did not apply GTSM). Recorded, not chased.
+- With Targeted Hellos (step 6, test/interop/targeted_test.rb), LDP on
+  no interface: `discovery targeted-hello accept` makes FRR answer
+  ours, R set; `neighbor A targeted` makes it target us. Both bring the
+  session up, and labels go both ways. Without an adjacency of its own,
+  FRR answers our Initialization with a Notification.
 - `vtysh` answers before `ldpd` has taken its configuration, and the
   lines are lost. `test/interop/lab.rb` sends them again until
   `show running-config` has them.
@@ -205,14 +294,43 @@ repository:
 ```sh
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+bundle exec ruby test/run_functional.rb
 sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
+sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
+sudo env "PATH=$PATH" ruby -I. test/interop/kernel_test.rb # root, the kernel's MPLS
+sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/fault_matrix_test.rb # root, the kernel's MPLS, ldp4rd, ldp4r-sim
+sudo env "PATH=$PATH" ruby -I. test/interop/auth_test.rb   # root, tcpdump, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/targeted_test.rb # root, FRR's ldpd, ldp4rd
 ```
+
+`test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
+root: on the loopback, on a high port, Hellos unicast, no socket bound
+to a device (`Daemon::Io`'s `device:` and `hello_to:`).
 
 The interop tier runs against FRR's `ldpd`, natively in network
 namespaces, or in a container from an image when `LDP4R_FRR_IMAGE`
 names one. A case omits without FRR unless `LDP4R_REQUIRE_FRR` is set;
 CI sets it. On ospflab the native `ldpd` is confined by an AppArmor
 profile; changing it needs the owner's word, so use the image there.
+
+- **Every Fault entry makes exactly one Validation finding**, the one
+  it is named for, and every finding has an entry. A test checks both.
+- **Every Behaviour script has a functional test named for it.**
+- An advisory fault (`:notify`) answers with its Notification and
+  changes nothing else: the test compares bindings, labels, label
+  routes, overlays and peer addresses before and after. The fault
+  matrix against `ldp4rd` checks the same, on its kernel routes too.
+- **The fault matrix** (`docs/fault-matrix.md`) is generated: run
+  `test/interop/fault_matrix_test.rb` as root with `LDP4R_MATRIX_DOC`
+  set, never edit it by hand. Our receiver's column is required, and
+  the test fails where `ldp4rd` differs from the RFC. FRR's column is
+  deferred to step 9. `test/unit/docs/fault_matrix_test.rb` holds the
+  document to the catalog.
+- The functional tier sends each Fault to our Lsr. An entry our
+  receiver cannot be set up to meet yet is named in
+  `test/functional/faults_test.rb`'s `NOT_REACHED`, with the reason.
 
 ## Rules for agents
 
@@ -292,11 +410,11 @@ pull request with its tests.
 | Step | Status |
 | --- | --- |
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
-| 2. `Session` and `Lsr` on a manual clock | Not started |
-| 3. `Fault` and `Behaviour`, the functional tier | Not started |
-| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
-| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
-| 6. MD5 and GTSM, then targeted sessions | Not started |
+| 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
+| 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: built, on `claude/capture` |
+| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Built on `claude/sim`; its pull request waits for step 4's |
+| 6. MD5 and GTSM, then targeted sessions | MD5 and GTSM built on `claude/auth`; targeted sessions built on `claude/targeted` |
 | 7. routescope: the integration, then its views | Not started |
 | 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
 | 9. FRR's column of the fault matrix, and the behaviours against it | Not started |

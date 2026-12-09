@@ -56,6 +56,19 @@ class FEC_Test < Test::Unit::TestCase
     assert_equal({ prefix: '0.0.0.0/0' }, FEC.element(FEC.element(prefix: '0.0.0.0/0').encode).to_hash)
   end
 
+  # In a FEC TLV, a Typed Wildcard ends where its Length says (RFC 5918
+  # 3), and the next element is read after it. Alone, it keeps every
+  # octet given, and a Length that disagrees.
+  def test_a_typed_wildcard_ends_at_its_length_in_a_fec_tlv
+    octets = ['0502020001', '020001200a000001'].join
+    elements = LDP::FEC.parse_all([octets].pack('H*'))
+    assert_equal [LDP::FEC::TypedWildcard, LDP::FEC::Prefix], elements.map(&:class)
+    assert_equal '10.0.0.1/32', elements.last.prefix
+    alone = LDP::FEC.element(['0502010001'].pack('H*'))
+    assert_instance_of LDP::FEC::TypedWildcard, alone
+    assert_equal '0502010001', alone.to_shex
+  end
+
   def test_the_wildcard_is_one_octet
     assert_equal '01', FEC.element(wildcard: true).to_shex
     assert_equal({ wildcard: true }, FEC.element("\x01".b).to_hash)

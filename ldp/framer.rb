@@ -54,25 +54,40 @@ module LDP
       !@finding.nil?
     end
 
+    # Every PDU the octets complete, each checked against max as it is
+    # now.
     def <<(octets)
-      return [] if stopped?
-
-      @pending << octets.b
+      feed(octets)
       out = []
-      while @pending.bytesize >= 4
-        len = @pending.byteslice(2, 2).unpack1('n')
-        if len > @max || len < PDU::MIN_LENGTH
-          why = len < PDU::MIN_LENGTH ? "under #{PDU::MIN_LENGTH}" : "over the maximum #{@max}"
-          @finding = Validation.finding(:bad_pdu_length, "PDU Length #{len}, #{why}")
-          out << @finding
-          break
-        end
-        break if @pending.bytesize < 4 + len
-
-        out << PDU.new(@pending.byteslice(0, 4 + len))
-        @pending = @pending.byteslice((4 + len)..)
+      while (item = shift)
+        out << item
+        break if item.is_a?(Validation::Finding)
       end
       out
+    end
+
+    # Takes octets without framing them yet: shift frames one at a time,
+    # so a caller can change max between two PDUs of one read, as a
+    # session does once its Initialization is negotiated (3.5.3).
+    def feed(octets)
+      @pending << octets.b unless stopped?
+      self
+    end
+
+    # The next whole PDU, the finding that stopped the framer, or nil.
+    def shift
+      return nil if stopped? || @pending.bytesize < 4
+
+      len = @pending.byteslice(2, 2).unpack1('n')
+      if len > @max || len < PDU::MIN_LENGTH
+        why = len < PDU::MIN_LENGTH ? "under #{PDU::MIN_LENGTH}" : "over the maximum #{@max}"
+        return @finding = Validation.finding(:bad_pdu_length, "PDU Length #{len}, #{why}")
+      end
+      return nil if @pending.bytesize < 4 + len
+
+      pdu = PDU.new(@pending.byteslice(0, 4 + len))
+      @pending = @pending.byteslice((4 + len)..)
+      pdu
     end
   end
 end

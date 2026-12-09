@@ -27,7 +27,7 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2 tcpdump
       # Rule 5 of the conventions' amendment 1: name the FRR that ran.
       - name: The FRR that runs
         run: /usr/lib/frr/ldpd --version
@@ -56,6 +56,22 @@ jobs:
           ls /proc/sys/net/mpls
       - name: The wire test, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/wire_test.rb
+      - name: Session and Lsr against FRR, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/lsr_test.rb
+      - name: ldp4rd's routes against the kernel, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/kernel_test.rb
+      - name: ldp4rd against FRR, as root
+        # The required wire test of step 4.
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/daemon_test.rb
+      - name: ldp4r capture on a live session, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/capture_test.rb
+      - name: MD5 and GTSM with FRR, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/auth_test.rb
+      - name: Targeted sessions with FRR, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/targeted_test.rb
+      - name: The fault matrix, ldp4r-sim against ldp4rd, as root
+        # Our receiver's column, required. FRR's is step 9.
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/fault_matrix_test.rb
 
   ruby:
     name: ruby ${{ matrix.ruby }}
@@ -83,3 +99,6 @@ jobs:
       - name: Unit tests with frozen string literals
         # Catches code that mutates a string literal before Ruby freezes them.
         run: bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+      - name: Functional tests
+        # Lsrs, behaviours and faults in one process, on a manual clock.
+        run: bundle exec ruby test/run_functional.rb

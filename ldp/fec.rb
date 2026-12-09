@@ -61,7 +61,13 @@ module LDP
       out = []
       at = 0
       while at < octets.bytesize
-        e = from_octets(octets.byteslice(at..))
+        rest = octets.byteslice(at..)
+        # A Typed Wildcard's extent is its Length (RFC 5918 3). One that
+        # runs past the TLV is kept as octets, to the TLV's end.
+        e = if rest.getbyte(0) != 5 then from_octets(rest)
+            elsif TypedWildcard.whole?(rest) then TypedWildcard.new(rest.byteslice(0, 3 + rest.getbyte(2)))
+            else Unknown.new(rest)
+            end
         out << e
         at += e.encode.bytesize
       end
@@ -74,7 +80,7 @@ module LDP
       case octets.getbyte(0)
       when 1 then Wildcard.new(octets)
       when 2 then Prefix.whole?(octets) ? Prefix.new(octets) : Unknown.new(octets)
-      when 5 then TypedWildcard.whole?(octets) ? TypedWildcard.new(octets) : Unknown.new(octets)
+      when 5 then octets.bytesize >= 3 ? TypedWildcard.new(octets) : Unknown.new(octets)
       else Unknown.new(octets)
       end
     end
@@ -210,7 +216,7 @@ module LDP
       def type = 5
 
       def encode
-        [5, @fec_type, @info_length || @info.bytesize].pack('CCC') << @info
+        [5, @fec_type, @info_length || Codec.computed('Typed Wildcard length', @info.bytesize, 0xff)].pack('CCC') << @info
       end
 
       # The Address Family, when the wildcard is of Prefix elements.
@@ -234,9 +240,11 @@ module LDP
       private
 
       def parse(octets)
+        # Every octet given is kept, and a Length that disagrees with
+        # them. FEC.parse_all hands an element only its own.
         _, @fec_type, len = octets.unpack('CCC')
-        @info = Codec.binary(octets.byteslice(3, len))
-        @info_length = nil
+        @info = Codec.binary(octets.byteslice(3..) || '')
+        @info_length = len unless len == @info.bytesize
       end
 
       def assign(h)

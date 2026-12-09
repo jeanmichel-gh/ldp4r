@@ -64,7 +64,7 @@ module LDP
 
     # The PDU Length field as it goes out.
     def length
-      @length || body.bytesize + 6
+      @length || Codec.computed('PDU length', body.bytesize + 6, Codec::U16)
     end
 
     # The octets inside the PDU Length that are not whole messages.
