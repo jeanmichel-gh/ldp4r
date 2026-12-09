@@ -197,13 +197,18 @@ module LDP
       return [] if @state == :non_existent
 
       out = []
-      (@framer << octets).each do |item|
+      # One PDU at a time: the Initialization's Max PDU Length frames the
+      # PDUs after it, in this read too (3.5.3).
+      @framer.feed(octets)
+      while (item = @framer.shift)
         if item.is_a?(Validation::Finding)
           out.concat(fatal(item, now))
         else
           out.concat(receive_pdu(item, now))
         end
-        break if @state == :non_existent
+        break if @state == :non_existent || @framer.nil?
+
+        @framer.max = max_pdu_length
       end
       out
     end

@@ -297,6 +297,32 @@ class Session_Test < Test::Unit::TestCase
     assert_equal :operational, b.state
   end
 
+  # 3.5.3: the negotiated Max PDU Length is the framer's limit from the
+  # next PDU on, in the same read as the Initialization too.
+  def test_the_negotiated_max_pdu_length_frames_what_follows
+    maps = lambda do |n|
+      pdu(B_ID, *(1..n).map { { type: :label_mapping, fec: [{ prefix: "10.1.#{_1 / 256}.#{_1 % 256}/32" }], label: 24_000 + _1 } })
+    end
+    big = maps.(170)
+    assert_include (4097..5000), big.encode.bytesize - 4
+    over = maps.(200)
+    assert_operator over.encode.bytesize - 4, :>, 5000
+    init = pdu(B_ID, init_from(B_ID, A_ID, max_pdu_length: 5000), { type: :keepalive }).encode
+    [[init + big.encode], [init, big.encode]].each do |reads|
+      s = active(max_pdu_length: 5000)
+      s.start(0)
+      s.connected(0)
+      acts = reads.flat_map { s.receive(_1, 1) }
+      assert_equal :operational, s.state, "#{reads.size} reads"
+      assert_equal 170, acts.grep(Session::Received).size, "#{reads.size} reads"
+    end
+    s = active(max_pdu_length: 5000)
+    s.start(0)
+    s.connected(0)
+    s.receive(init + over.encode, 1)
+    assert_equal :non_existent, s.state, 'over 5000 is still a Bad PDU Length'
+  end
+
   def test_a_capability_message_changes_the_peers_capabilities
     # RFC 5561 6
     a, = up_pair
