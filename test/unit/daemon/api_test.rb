@@ -21,6 +21,7 @@
 #++
 
 require 'test/unit'
+require 'tmpdir'
 require 'json'
 require 'ldp4r'
 require 'ldp/daemon/runner'
@@ -112,4 +113,20 @@ class Api_Test < Test::Unit::TestCase
     assert_match(/unknown method "show.foo"/, call('show.foo')['error'])
     assert_match(/is a stream/, call('events.subscribe')['error'])
   end
+
+  # A pathname socket: an Api that could not bind it does not delete the
+  # one another ldp4rd answers on.
+  def test_a_failed_bind_leaves_the_others_socket
+    Dir.mktmpdir do |d|
+      path = File.join(d, 'ldp4rd.sock')
+      first = Daemon::Api.new(@runner, path: path).start
+      second = Daemon::Api.new(@runner, path: path)
+      assert_raise(Daemon::Api::InUse) { second.start }
+      second.stop
+      assert File.socket?(path), 'the first one still answers there'
+      first.stop
+      refute File.exist?(path), 'its own goes when it stops'
+    end
+  end
+
 end

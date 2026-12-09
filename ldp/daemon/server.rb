@@ -108,11 +108,12 @@ module LDP
         api.runner = runner
         warn_mpls_input(config, logger)
         acts = core.start
-        acts += core.update_routes(netlink.igp_routes)
+        route_events, more = subscribe_and_dump(core, netlink)
+        acts += more
         io.start
         io.act(acts)
         runner.start
-        monitor = watch_routes(runner)
+        monitor = watch_routes(runner, route_events, logger)
         logger.call(:info, "ldp4rd #{LDP::VERSION} #{config.lsr_id} answers on #{api.shown_path}; " \
                            "labels #{config.labels.first}-#{config.labels.last}")
         stop ? stop.pop : wait_for_signals
@@ -123,6 +124,7 @@ module LDP
         1
       ensure
         monitor&.kill
+        route_events&.close unless route_events&.closed?
         runner&.stop
         api&.stop
         io&.close
@@ -158,17 +160,30 @@ module LDP
         end
       end
 
-      def watch_routes(runner)
-        sock = Netlink.monitor
+      # Subscribes to route events, then reads the routes: a change
+      # between the two comes as an event, not lost.
+      def subscribe_and_dump(core, netlink, monitor: -> { Netlink.monitor })
+        sock = monitor.call
+        [sock, core.update_routes(netlink.igp_routes)]
+      end
+
+      # Each route event asks the Runner to read the routes again. When
+      # the kernel drops events (ENOBUFS), so does a read. Any other
+      # error ends the watch, with a log line.
+      def watch_routes(runner, sock, logger)
         Thread.new do
           loop do
-            sock.recv(1 << 16)
+            begin
+              sock.recv(1 << 16)
+            rescue Errno::ENOBUFS => e
+              logger.call(:warn, "route events lost (#{e.message}): the routes are read again")
+            end
             runner.push([:routes])
           end
-        rescue IOError, SystemCallError
-          nil
+        rescue IOError, SystemCallError => e
+          logger.call(:error, "route events stopped: #{e.message}; ldp4rd no longer follows the IGP") unless sock.closed?
         ensure
-          sock.close
+          sock.close unless sock.closed?
         end
       end
 

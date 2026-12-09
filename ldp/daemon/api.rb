@@ -105,6 +105,8 @@ module LDP
         rescue Errno::EADDRINUSE
           raise InUse, "another ldp4rd answers on #{shown_path}"
         end
+        # Only a socket this one bound is its to delete.
+        @bound = true
         @thread = Thread.new { accept_loop }
         self
       end
@@ -113,7 +115,8 @@ module LDP
         @server.close if @server && !@server.closed?
         @thread&.join(2)
         @lock.synchronize { @clients.dup }.each { |c| c.close unless c.closed? }
-        File.delete(@path) if !@path.start_with?("\0") && File.socket?(@path)
+        File.delete(@path) if @bound && !@path.start_with?("\0") && File.socket?(@path)
+        @bound = false
         self
       end
 

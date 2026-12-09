@@ -85,4 +85,38 @@ class Server_Test < Test::Unit::TestCase
     run_server(%w[-f FILE], platform: 0)
     assert_nothing_raised { UNIXServer.new(Server::LOCK).close }
   end
+
+  # The route events are subscribed to before the dump: a change between
+  # the two is then an event, not lost.
+  def test_route_events_are_subscribed_to_before_the_dump
+    order = []
+    core = Object.new
+    core.define_singleton_method(:update_routes) { |r| order << [:dump, r] && [] }
+    netlink = Object.new
+    netlink.define_singleton_method(:igp_routes) { order << :read && [:r] }
+    sock, = Server.new(StringIO.new, StringIO.new).send(:subscribe_and_dump, core, netlink,
+                                                       monitor: -> { order << :subscribe && :sock })
+    assert_equal :sock, sock
+    assert_equal [:subscribe, :read, [:dump, [:r]]], order
+  end
+
+  # Lost route events (ENOBUFS) mean the routes are read again; any
+  # other error ends the watch with a log line, not silently.
+  def test_the_route_watch_reads_again_after_lost_events
+    pushed = Queue.new
+    runner = Object.new
+    runner.define_singleton_method(:push) { pushed << _1 }
+    logged = []
+    answers = [-> { raise Errno::ENOBUFS }, -> { 'x' }, -> { raise Errno::EBADF }]
+    sock = Object.new
+    sock.define_singleton_method(:recv) { |_n| answers.shift.call }
+    sock.define_singleton_method(:closed?) { false }
+    sock.define_singleton_method(:close) { nil }
+    Server.new(StringIO.new, StringIO.new).send(:watch_routes, runner, sock, ->(l, m) { logged << [l, m] }).join(5)
+    assert_equal [[:routes], [:routes]], [pushed.pop, pushed.pop]
+    assert_equal %i[warn error], logged.map(&:first)
+    assert_match(/ENOBUFS|No buffer space/, logged[0][1])
+    assert_match(/route events stopped/, logged[1][1])
+  end
+
 end
