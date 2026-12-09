@@ -77,6 +77,9 @@ module LDP
       @up_at = nil
       @events = []
       @silent = false
+      # nak_init: a framer per connection, beside the Lsr's own, so an
+      # Initialization is seen whole however TCP cuts it.
+      @framers = {}
     end
 
     def description = SCRIPTS[@name][0]
@@ -93,18 +96,23 @@ module LDP
     def receive_hello(*args, **opts) = outgoing(@lsr.receive_hello(*args, **opts), args.last)
     def connected(address, now) = outgoing(@lsr.connected(address, now), now)
     def accepted(address, now) = outgoing(@lsr.accepted(address, now), now)
-    def closed(address, now) = outgoing(@lsr.closed(address, now), now)
+    def closed(address, now)
+      @framers.delete(address)
+      outgoing(@lsr.closed(address, now), now)
+    end
 
     # nak_init: an Initialization is answered with Session Rejected and
-    # the connection closes (2.5.3); the Lsr inside never sees it.
+    # the connection closes (2.5.3); the Lsr inside never sees it. TCP
+    # may cut it anywhere, so a framer per connection, beside the Lsr's
+    # own, sees it whole: a partial one waits in both, and what follows
+    # it in the same read goes with the connection.
     def receive(address, octets, now)
       if @name == :nak_init
-        pdu = PDU.new(octets)
-        if pdu.messages.any?(Message::Initialization)
-          nak = PDU.new(ldp_id: @lsr.ldp_id, messages: [{ type: :notification, message_id: 1,
-                                                          status: { code: :session_rejected_advertisement_mode } }])
-          return [Lsr::Send.new(pdu.ldp_id, address, nak), Lsr::Close.new(pdu.ldp_id, address, 'Initialization refused')] +
-                 outgoing(@lsr.closed(address, now), now)
+        framer = @framers[address] ||= Framer.new
+        init = (framer << octets).find { _1.is_a?(PDU) && _1.messages.any?(Message::Initialization) }
+        if init
+          @framers.delete(address)
+          return refuse(init, address, now)
         end
       end
       outgoing(@lsr.receive(address, octets, now), now)
@@ -142,6 +150,13 @@ module LDP
         end
         a
       end
+    end
+
+    def refuse(pdu, address, now)
+      nak = PDU.new(ldp_id: @lsr.ldp_id, messages: [{ type: :notification, message_id: 1,
+                                                      status: { code: :session_rejected_advertisement_mode } }])
+      [Lsr::Send.new(pdu.ldp_id, address, nak), Lsr::Close.new(pdu.ldp_id, address, 'Initialization refused')] +
+        outgoing(@lsr.closed(address, now), now)
     end
 
     def drop_end_of_lib(send)

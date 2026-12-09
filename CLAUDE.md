@@ -236,6 +236,10 @@ profile; changing it needs the owner's word, so use the image there.
 - **Every Fault entry makes exactly one Validation finding**, the one
   it is named for, and every finding has an entry. A test checks both.
 - **Every Behaviour script has a functional test named for it.**
+- An advisory fault (`:notify`) answers with its Notification and
+  changes nothing else: the test compares bindings, labels, label
+  routes, overlays and peer addresses before and after. Step 5's fault
+  matrix against `ldp4rd` checks the same, on its kernel routes too.
 - The functional tier sends each Fault to our Lsr. An entry our
   receiver cannot be set up to meet yet is named in
   `test/functional/faults_test.rb`'s `NOT_REACHED`, with the reason.

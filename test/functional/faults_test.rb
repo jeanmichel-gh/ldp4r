@@ -72,6 +72,22 @@ class Faults_Test < Test::Unit::TestCase
     l
   end
 
+  # What a refused message must not change: bindings, labels held,
+  # forwarding wanted, and the peer's addresses.
+  def protocol_state(l)
+    plain({ bindings: l.bindings, labels: l.labels, label_routes: l.label_routes,
+            overlays: l.overlays, peer_addresses: l.peer_addresses })
+  end
+
+  # A deep copy, of plain hashes and arrays.
+  def plain(o)
+    case o
+    when Hash then o.to_h { [plain(_1), plain(_2)] }
+    when Array then o.map { plain(_1) }
+    else o
+    end
+  end
+
   def statuses(actions)
     actions.grep(Lsr::Send).flat_map { _1.pdu.messages }.grep(Message::Notification).map(&:status)
   end
@@ -94,6 +110,7 @@ class Faults_Test < Test::Unit::TestCase
         acts = l.receive('10.1.0.99', octets, 1)
       else
         l = in_state(e[:state] || :operational)
+        before = protocol_state(l)
         acts = l.receive(PEER_ADDRESS, octets, 3)
       end
       found = acts.select { _1.is_a?(Lsr::Event) && _1.kind == :finding }.flat_map { _1.data[:findings] }
@@ -109,6 +126,11 @@ class Faults_Test < Test::Unit::TestCase
         assert_equal [e[:status]], st.map(&:code_name), name.to_s
         refute st.first.fatal?, name.to_s
         assert l.sessions[PEER].operational?, name.to_s
+        # Amendment 2: an advisory finding answers with a Notification
+        # and changes nothing else. The Label Mapping or Address it came
+        # in is not applied.
+        assert_equal before, protocol_state(l), "#{name}: the refused message changed state"
+        assert_empty acts.select { _1.is_a?(Lsr::Event) && %i[label_received forwarding].include?(_1.kind) }, name.to_s
       when :record
         assert_empty st.map(&:code_name) - %i[end_of_lib], name.to_s
         assert_empty acts.grep(Lsr::Close), name.to_s
