@@ -268,6 +268,22 @@ module LDP
       run(s, s.connected(now), now)
     end
 
+    # Whether address holds a connection already: its session's, once
+    # past Non Existent, or a stray's. Another from it is a duplicate,
+    # for the sockets to close before anything changes hands.
+    def holds_connection?(address)
+      return true if @strays.key?(address)
+
+      s = session_at(address)
+      !s.nil? && s.state != :non_existent
+    end
+
+    # A duplicate connection from address, closed by the sockets.
+    def duplicate(address)
+      [Event.new(:duplicate_connection, { peer: session_at(address)&.peer_id, address: address,
+                                          reason: 'a connection from it is held already' })]
+    end
+
     # A connection came to our port 646 from address. Without a Hello
     # from that address, it gets a session with no peer, which refuses
     # the Initialization with Session Rejected/No Hello (2.5.3, 1c).

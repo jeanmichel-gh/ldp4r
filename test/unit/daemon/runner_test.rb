@@ -33,13 +33,16 @@ class Runner_Test < Test::Unit::TestCase
   include LDP
 
   class Io
-    attr_reader :acted, :adopted, :dropped
+    attr_reader :acted, :adopted, :dropped, :refused
 
     def initialize
       @acted = []
       @adopted = {}
       @dropped = []
+      @refused = []
     end
+
+    def refuse(sock) = @refused << sock
 
     def act(a) = @acted.concat(a)
     def adopt(addr, sock) = @adopted[addr] = sock
@@ -62,9 +65,18 @@ class Runner_Test < Test::Unit::TestCase
     assert @runner.running?
   end
 
+  # The Lsr closed the first connection (a stray refusing an
+  # Initialization with No Hello, 2.5.3), the peer connects again, and the
+  # first one's close comes after: it is ignored.
   def test_a_replaced_connection_close_is_ignored
     old = Object.new
+    init = PDU.new(ldp_id: '10.0.0.2:0', messages: [{ type: :initialization, message_id: 1,
+                                                       common_session: { keepalive_time: 180,
+                                                                         receiver_ldp_id: '10.0.0.9:0' } }]).encode
     @runner.push([:accepted, '10.1.0.2', old])
+    @runner.push([:bytes, '10.1.0.2', init, old])
+    @runner.on_loop { nil }
+    assert @io.acted.any? { _1.is_a?(Lsr::Close) }, 'the stray closed it'
     @runner.push([:accepted, '10.1.0.2', :new])
     @runner.push([:closed, '10.1.0.2', old])
     @runner.on_loop { nil }
@@ -93,6 +105,27 @@ class Runner_Test < Test::Unit::TestCase
     assert_equal '10.0.0.9', @runner.on_loop { _1.lsr.lsr_id }
     assert @runner.running?
     assert_equal [[:error, 'hello from 10.1.0.2 on e0: NoMethodError: boom']], logged
+  end
+
+  # A second connection from a peer whose session holds one already:
+  # the established one stays, the new one is closed unadopted, and the
+  # established one's close still reaches the session.
+  def test_a_duplicate_connection_leaves_the_established_one
+    hello = PDU.new(ldp_id: '10.0.0.20:0', messages: [{ type: :hello, message_id: 0, common_hello: {},
+                                                        transport_address: '10.1.0.20' }]).encode
+    @runner.push([:hello, 'e0', '10.1.0.20', hello, 1])
+    @runner.push([:accepted, '10.1.0.20', :first])
+    @runner.push([:accepted, '10.1.0.20', :second])
+    @runner.on_loop { nil }
+    assert_equal({ '10.1.0.20' => :first }, @io.adopted)
+    assert_equal [:second], @io.refused
+    assert_equal :initialized, @runner.on_loop { _1.lsr.sessions['10.0.0.20:0'].state }
+    e = @core.events.since(0).find { _1.data[:event] == :duplicate_connection }
+    assert_equal [:session, :warn], [e&.kind, e&.level]
+    @runner.push([:closed, '10.1.0.20', :first])
+    @runner.on_loop { nil }
+    assert_equal [:first], @io.dropped
+    assert_equal :non_existent, @runner.on_loop { _1.lsr.sessions['10.0.0.20:0'].state }
   end
 
   def test_stop_closes_the_sessions_first

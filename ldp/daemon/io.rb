@@ -141,6 +141,13 @@ module LDP
       # replaced since.
       def current?(address, sock) = @conns[address].equal?(sock)
 
+      # A connection not adopted: a duplicate.
+      def refuse(sock)
+        sock.close unless sock.closed?
+      rescue IOError, SystemCallError
+        nil
+      end
+
       def drop(address) = @conns.delete(address)
 
       private

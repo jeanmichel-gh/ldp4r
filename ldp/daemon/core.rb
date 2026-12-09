@@ -46,12 +46,12 @@ module LDP
       # Lsr's events, as the stream's kinds.
       KIND = {
         adjacency_up: :adjacency, adjacency_down: :adjacency, targeted_ignored: :adjacency,
-        session: :session, session_created: :session, session_deleted: :session, no_session: :session,
+        session: :session, session_created: :session, session_deleted: :session, no_session: :session, duplicate_connection: :session,
         label_bound: :label, label_unbound: :label, label_received: :label, label_withdrawn: :label,
         label_released: :label, labels_sent: :label, labels_exhausted: :label,
         finding: :finding
       }.freeze
-      WARN = %i[adjacency_down targeted_ignored no_session labels_exhausted finding].freeze
+      WARN = %i[adjacency_down targeted_ignored no_session duplicate_connection labels_exhausted finding].freeze
 
       attr_reader :config, :lsr, :kernel, :events, :clock
 
@@ -75,6 +75,15 @@ module LDP
       def receive_hello(interface, source, octets, ttl: nil) = handle(@lsr.receive_hello(interface, source, octets, now, ttl: ttl))
       def connected(address) = handle(@lsr.connected(address, now))
       def accepted(address) = handle(@lsr.accepted(address, now))
+
+      # True, and on the stream, when address holds a connection already:
+      # the new one is to be closed, the held one kept.
+      def duplicate?(address)
+        return false unless @lsr.holds_connection?(address)
+
+        handle(@lsr.duplicate(address))
+        true
+      end
       def receive(address, octets) = handle(@lsr.receive(address, octets, now))
       def closed(address) = handle(@lsr.closed(address, now))
 
@@ -169,6 +178,7 @@ module LDP
         case kind
         when :adjacency_up then "adjacency #{d[:peer]} up #{where(d)}"
         when :adjacency_down then "adjacency #{d[:peer]} down #{where(d)}: #{d[:reason]}"
+        when :duplicate_connection then "duplicate connection from #{d[:address]} closed: #{d[:reason]}"
         when :targeted_ignored then "targeted hello from #{d[:source]} ignored: #{d[:reason]}"
         when :session then "#{d[:peer]} #{d[:from]} -> #{d[:to]}: #{d[:reason]}"
         when :finding then "finding from #{d[:peer] || d[:from]}: #{Array(d[:findings]).join('; ')}"

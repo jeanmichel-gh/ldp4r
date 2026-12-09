@@ -120,6 +120,13 @@ module LDP
           @io.adopt(job[1], job[2])
           act(@core.connected(job[1]))
         when :accepted
+          # Who owns the address first: a second connection from a peer
+          # that holds one is closed, and the held one stays adopted.
+          if @core.respond_to?(:duplicate?) && @core.duplicate?(job[1])
+            @io.refuse(job[2])
+            return
+          end
+
           @io.adopt(job[1], job[2])
           act(@core.accepted(job[1]))
         when :failed then act(@core.closed(job[1]))
