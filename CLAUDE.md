@@ -54,15 +54,19 @@ ldp/framer.rb       LDP::Framer: whole PDUs out of a TCP stream
 ldp/validation.rb   LDP::Validation: the receive rules, by finding
 ldp/session.rb      LDP::Session: one peer, the state machine of 2.5.4
 ldp/lsr.rb          LDP::Lsr: adjacencies, sessions, the label base
-ldp/fault.rb        LDP::Fault: the catalog of crafted messages
-ldp/behaviour.rb    LDP::Behaviour: peers that misbehave over time
+ldp/fault.rb        LDP::Fault: the catalog of crafted PDUs, one per
+                    Validation finding, and crafting helpers
+ldp/behaviour.rb    LDP::Behaviour: a peer that misbehaves over time,
+                    an Lsr inside, on one of seven scripts
 ldp/runtime/        the clock (step 2) and the scheduler, as bfd4r's
 ldp/daemon/         ldp4rd and ldp4r-cli
 ldp/sim/            ldp4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
-test/functional/    the functional tier: programs in one process
+test/functional/    the functional tier, in one process on a manual
+                    clock: our Lsr against each behaviour and each
+                    fault, and four Lsrs in a square
 test/interop/       the interop tier: against FRR's ldpd, root.
                     lab.rb sets up the namespaces or the container,
                     peer.rb is a scripted peer on the codec alone,
@@ -218,6 +222,7 @@ repository:
 ```sh
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+bundle exec ruby test/run_functional.rb
 sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
 sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
 ```
@@ -227,6 +232,13 @@ namespaces, or in a container from an image when `LDP4R_FRR_IMAGE`
 names one. A case omits without FRR unless `LDP4R_REQUIRE_FRR` is set;
 CI sets it. On ospflab the native `ldpd` is confined by an AppArmor
 profile; changing it needs the owner's word, so use the image there.
+
+- **Every Fault entry makes exactly one Validation finding**, the one
+  it is named for, and every finding has an entry. A test checks both.
+- **Every Behaviour script has a functional test named for it.**
+- The functional tier sends each Fault to our Lsr. An entry our
+  receiver cannot be set up to meet yet is named in
+  `test/functional/faults_test.rb`'s `NOT_REACHED`, with the reason.
 
 ## Rules for agents
 
@@ -307,7 +319,7 @@ pull request with its tests.
 | --- | --- |
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
-| 3. `Fault` and `Behaviour`, the functional tier | Not started |
+| 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
 | 6. MD5 and GTSM, then targeted sessions | Not started |
