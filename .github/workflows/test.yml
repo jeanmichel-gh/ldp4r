@@ -58,6 +58,11 @@ jobs:
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/wire_test.rb
       - name: Session and Lsr against FRR, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/lsr_test.rb
+      - name: ldp4rd's routes against the kernel, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/kernel_test.rb
+      - name: ldp4rd against FRR, as root
+        # The required wire test of step 4.
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/daemon_test.rb
 
   ruby:
     name: ruby ${{ matrix.ruby }}

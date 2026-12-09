@@ -59,13 +59,16 @@ ldp/fault.rb        LDP::Fault: the catalog of crafted PDUs, one per
 ldp/behaviour.rb    LDP::Behaviour: a peer that misbehaves over time,
                     an Lsr inside, on one of seven scripts
 ldp/runtime/        the clock (step 2) and the scheduler, as bfd4r's
-ldp/daemon/         ldp4rd and ldp4r-cli. Built so far (step 4a):
-                    config.rb, the file; events.rb, the stream, as
-                    bfd4r's; kernel.rb, the routes written through a
-                    netlink port; core.rb, all three around an Lsr on
-                    a clock, with no socket or thread
+ldp/daemon/         ldp4rd and ldp4r-cli: config.rb, the file;
+                    events.rb, the stream, as bfd4r's; kernel.rb,
+                    what to write to the kernel; netlink.rb, how;
+                    core.rb, an Lsr with those, no socket or thread;
+                    io.rb, the sockets; runner.rb, the one thread;
+                    api.rb, client.rb and cli.rb, as bfd4r's;
+                    server.rb, the program
+ldp/logging.rb      log lines, as bfd4r's
 ldp/sim/            ldp4r-sim
-exe/                the programs
+exe/                the programs: ldp4rd, ldp4r-cli
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier, in one process on a manual
@@ -75,13 +78,16 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     lab.rb sets up the namespaces or the container,
                     peer.rb is a scripted peer on the codec alone,
                     wire_test.rb its test; lsr_driver.rb runs an
-                    LDP::Lsr on sockets, lsr_test.rb its test
+                    LDP::Lsr on sockets, lsr_test.rb its test;
+                    kernel_test.rb, ldp4rd's writes against the
+                    kernel; daemon_test.rb, ldp4rd against FRR
 test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     joined in memory on a manual clock; handshake.rb;
                     fake_netlink.rb, a kernel's routes in memory that
-                    answers as the measured kernel did
+                    answers as the measured kernel did; core_net.rb,
+                    a daemon core in net.rb
 test/fixtures/      captures of FRR's ldpd
-docs/               building-objects.md, then daemon.md, sim.md,
+docs/               building-objects.md, daemon.md; then sim.md,
                     capture.md, fault-matrix.md
 ```
 
@@ -167,11 +173,27 @@ From the design, and the reason for most of ldp4rd's care:
 - Protocol 193 (`ldp`) has one owner per network namespace: ldp4rd
   holds the abstract Unix socket `\0ldp4r-proto-193` while it runs, and
   never runs beside FRR's `ldpd` or another ldp4rd.
-- The IGP's route is never touched. ldp4rd never sends a route
-  `replace`: a delete qualified by protocol 193, then an exclusive add.
-- A label route inside the block is ours by the block's rule, so a
-  change to it is written in one step, with no gap for transit traffic.
-  A write outside the block raises, whatever asked for it.
+- The IGP's route is never touched. ldp4rd never sends a `replace` for
+  an IPv4 overlay: a delete qualified by protocol 193, then an
+  exclusive add. This rule has no exception.
+- **The one exception is a label route inside ldp4rd's exclusive
+  block**, changed with `NLM_F_REPLACE` in one step. The block must be
+  ldp4rd's alone in the network namespace, because nothing else guards
+  it. Linux (net/mpls/af_mpls.c, owner's review of step 4a) selects a
+  label route by its incoming label within the namespace, and the
+  route's protocol does not guard a replace or a delete:
+  - `mpls_route_add` builds the new route, then `mpls_route_update`
+    swaps it into the label's slot with one `rcu_assign_pointer`. So a
+    replace leaves no empty slot, and a delete then an add would.
+  - `NLM_F_REPLACE` only asks that a route be there; `rt_protocol` is
+    never compared. `mpls_route_del` empties the slot whatever its
+    protocol, and answers 0 even when it was empty (measured too, in
+    test/interop/kernel_test.rb).
+
+  So the exception holds only while the block is exclusive: ldp4rd
+  refuses to start on a block that overlaps another writer's range, or
+  with another protocol's label route inside it. A label write outside
+  the block raises, whatever asked for it.
 
 ## Other daemons are for interop
 
@@ -193,6 +215,13 @@ Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
   of its own that pops to us, keeps our label for its own loopback
   (`inUse` 0), and maps its own loopback and the link with implicit
   null.
+- It binds implicit null for a route whose next hop is on a link
+  without LDP, as an egress would, and a label of its own once LDP runs
+  on that link (step 4b). `test/interop/lab.rb` runs LDP on its dummy
+  link for that.
+- Against `ldp4rd` (step 4b): the session comes up with `ldp4rd`
+  active; FRR uses our implicit null for our loopback, and our overlay
+  pushes FRR's label at the IGP's metric minus one.
 - `vtysh` answers before `ldpd` has taken its configuration, and the
   lines are lost. `test/interop/lab.rb` sends them again until
   `show running-config` has them.
@@ -234,6 +263,8 @@ bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
 bundle exec ruby test/run_functional.rb
 sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
 sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
+sudo env "PATH=$PATH" ruby -I. test/interop/kernel_test.rb # root, the kernel's MPLS
+sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, ldp4rd
 ```
 
 The interop tier runs against FRR's `ldpd`, natively in network
@@ -333,7 +364,7 @@ pull request with its tests.
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
-| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts. 4a, the file, events, the kernel writer and the core on a manual clock: built on `claude/daemon-core`. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: not started. 4c, `ldp4r capture`: not started |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: not started |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
 | 6. MD5 and GTSM, then targeted sessions | Not started |
 | 7. routescope: the integration, then its views | Not started |

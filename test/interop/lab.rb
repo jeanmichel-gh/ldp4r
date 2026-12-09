@@ -43,6 +43,9 @@ class Lab
   IF = 'ldp0'
   FRR_ADDR = '10.88.0.2'
   FRR_LSR = '10.0.0.2'
+  BEYOND_IF = 'beyond0'
+  BEYOND_ADDR = '10.89.0.1/24'
+  BEYOND_VIA = '10.89.0.2'
   PREFIX = 24
 
   def self.image
@@ -102,7 +105,9 @@ class Lab
 
   # Our address on the link. FRR is FRR_ADDR, its LSR ID FRR_LSR.
   # +routes+: prefixes FRR routes to us, so it has a FEC for each.
-  def start(ours:, routes: [])
+  # +beyond+: prefixes FRR routes on, away from us, through a dummy link
+  # (BEYOND_IF, BEYOND_VIA), so it binds a label of its own for each.
+  def start(ours:, routes: [], beyond: [])
     cleanup
     sh "ip netns add #{@ours_ns}"
     sh "ip -n #{@ours_ns} link set lo up"
@@ -112,8 +117,12 @@ class Lab
     frr_sh "ip link set lo up; ip addr add #{FRR_LSR}/32 dev lo; ip addr add #{FRR_ADDR}/#{PREFIX} dev #{IF}; ip link set #{IF} up"
     frr_sh 'sysctl -qw net.mpls.platform_labels=100000'
     routes.each { frr_sh "ip route add #{_1} via #{ours} dev #{IF}" }
+    unless beyond.empty?
+      frr_sh "ip link add #{BEYOND_IF} type dummy; ip link set #{BEYOND_IF} up; ip addr add #{BEYOND_ADDR} dev #{BEYOND_IF}"
+      beyond.each { frr_sh "ip route add #{_1} via #{BEYOND_VIA} dev #{BEYOND_IF}" }
+    end
     start_frr_daemons
-    configure_ldp
+    configure_ldp(beyond.empty? ? [IF] : [IF, BEYOND_IF])
     self
   end
 
@@ -205,9 +214,14 @@ class Lab
 
   # Through vtysh after the daemons start: routescope's docs/design/ldp.md
   # found address-family lines refused when given in frr.conf at start.
-  def configure_ldp
+  #
+  # LDP runs on the dummy link too when there is one: FRR 10.7.1 binds
+  # implicit null for a route whose next hop is on a link without LDP,
+  # as an egress would, and a label of its own once LDP runs there
+  # (measured, step 4b).
+  def configure_ldp(interfaces)
     lines = ['configure terminal', 'mpls ldp', "router-id #{FRR_LSR}", 'address-family ipv4',
-             "discovery transport-address #{FRR_ADDR}", "interface #{IF}", 'end']
+             "discovery transport-address #{FRR_ADDR}", *interfaces.map { "interface #{_1}" }, 'end']
     # vtysh answers before ldpd has its configuration channel, and the
     # lines are then lost without a word (measured on FRR 10.7.1). So
     # configure until the running configuration has them.

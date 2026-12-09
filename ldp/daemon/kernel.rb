@@ -37,11 +37,16 @@ module LDP
     #   key_taken (naming the protocol at the key) or kernel (with the
     #   kernel's answer), and tried again when the overlay Lsr wants
     #   changes, or on retry (clear.neighbor).
-    # - **Label routes stay in the block.** The kernel ignores the
-    #   protocol on a label route's delete, so the block is the only
-    #   guard: a write outside it raises, whatever asked for it. Inside
-    #   the block every label route is ours, so a change is written in
-    #   one step, with no gap for transit traffic.
+    # - **Label routes stay in the block.** Linux selects a label route
+    #   by its incoming label in the namespace and never compares its
+    #   protocol, on a replace or a delete (net/mpls/af_mpls.c,
+    #   mpls_route_add and mpls_route_del). So the block, exclusive to
+    #   ldp4rd, is the only guard: a write outside it raises, whatever
+    #   asked for it. Inside it, and only there, a change is one
+    #   replace: mpls_route_update swaps the new route into the label's
+    #   slot with one rcu_assign_pointer, where a delete then an add
+    #   would leave the slot empty between them. Overlays never get
+    #   this exception.
     # - **After a crash**, start deletes what protocol 193 left: label
     #   routes in the block, and overlays. A label route in the block of
     #   another protocol is a misconfiguration, refused naming it.

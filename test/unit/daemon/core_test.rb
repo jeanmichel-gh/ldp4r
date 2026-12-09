@@ -26,37 +26,11 @@ require 'ldp/runtime/clock'
 require 'ldp/daemon/core'
 require_relative '../../support/net'
 require_relative '../../support/fake_netlink'
+require_relative '../../support/core_net'
 
 # ldp4rd's core on a manual clock, against a plain Lsr in TestNet.
 class Core_Test < Test::Unit::TestCase
   include LDP
-
-  # TestNet calls an Lsr with the time; Core reads its clock. This sets
-  # the clock, then calls the core.
-  class AsLsr
-    def initialize(core, clock)
-      @core = core
-      @clock = clock
-    end
-
-    def transport_address = @core.lsr.transport_address
-    def interfaces = @core.lsr.interfaces
-    def next_due = @core.next_due
-    def start(t) = at(t) { @core.start }
-    def tick(t) = at(t) { @core.tick }
-    def receive_hello(i, s, o, t, ttl: nil) = at(t) { @core.receive_hello(i, s, o, ttl: ttl) }
-    def connected(a, t) = at(t) { @core.connected(a) }
-    def accepted(a, t) = at(t) { @core.accepted(a) }
-    def receive(a, o, t) = at(t) { @core.receive(a, o) }
-    def closed(a, t) = at(t) { @core.closed(a) }
-
-    private
-
-    def at(t)
-      @clock.set(t) if t > @clock.now
-      yield
-    end
-  end
 
   R = Lsr::Route
   H = Lsr::NextHop
@@ -72,7 +46,7 @@ class Core_Test < Test::Unit::TestCase
     config = Daemon::Config.new('lsr_id' => '10.0.0.9', 'interfaces' => { 'e0' => '10.1.0.9' })
     @core = Daemon::Core.new(config: config, netlink: @nl, clock: @clock)
     @net = TestNet.new
-    @net.add(:us, AsLsr.new(@core, @clock))
+    @net.add(:us, CoreAsLsr.new(@core, @clock))
     @net.add(:peer, Lsr.new(lsr_id: '10.0.0.2', interfaces: { 'e0' => '10.1.0.2' }))
     @net.link(:l, [:us, 'e0'], [:peer, 'e0'])
     @net.call(:peer) { |l, t| l.update_routes([R.new(prefix: FEC, metric: 10, protocol: 188, next_hops: [H.new(via: '10.5.0.4', dev: 'x')])], t) }

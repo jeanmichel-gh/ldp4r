@@ -10,6 +10,8 @@ Gem::Specification.new do |s|
   s.homepage = 'https://github.com/jeanmichel-gh/ldp4r'
   s.license = 'GPL-3.0-or-later'
   s.require_paths = ['.']
+  s.bindir = 'exe'
+  s.executables = %w[ldp4rd ldp4r-cli]
   # 3.2, as bfd4r, isis, ospfv2 and bgp4r.
   s.required_ruby_version = '>= 3.2'
   # A test must not load this file: git ls-files fails where there is

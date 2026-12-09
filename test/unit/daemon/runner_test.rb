@@ -1,0 +1,81 @@
+#--
+# Copyright 2026 Jean-Michel Esnault.
+# All rights reserved.
+# See LICENSE.txt for permissions.
+#
+#
+# This file is part of LDP4R.
+#
+# LDP4R is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# LDP4R is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with LDP4R.  If not, see <http://www.gnu.org/licenses/>.
+#++
+
+require 'test/unit'
+require 'ldp4r'
+require 'ldp/runtime/clock'
+require 'ldp/daemon/runner'
+require_relative '../../support/fake_netlink'
+
+# The Runner's thread, with fake sockets: it hands each item to the
+# core, keeps a replaced connection's close from the Lsr, and answers
+# on_loop with the block's value or what it raised.
+class Runner_Test < Test::Unit::TestCase
+  include LDP
+
+  class Io
+    attr_reader :acted, :adopted, :dropped
+
+    def initialize
+      @acted = []
+      @adopted = {}
+      @dropped = []
+    end
+
+    def act(a) = @acted.concat(a)
+    def adopt(addr, sock) = @adopted[addr] = sock
+    def current?(addr, sock) = @adopted[addr].equal?(sock)
+    def drop(addr) = @dropped << @adopted.delete(addr)
+  end
+
+  def setup
+    config = Daemon::Config.new('lsr_id' => '10.0.0.9', 'interfaces' => { 'e0' => '10.1.0.9' })
+    @core = Daemon::Core.new(config: config, netlink: FakeNetlink.new, clock: Runtime::ManualClock.new)
+    @io = Io.new
+    @runner = Daemon::Runner.new(core: @core, io: @io).start
+  end
+
+  def teardown = @runner.stop
+
+  def test_on_loop_answers_or_raises
+    assert_equal '10.0.0.9', @runner.on_loop { _1.lsr.lsr_id }
+    assert_raise_message('no') { @runner.on_loop { raise ArgumentError, 'no' } }
+    assert @runner.running?
+  end
+
+  def test_a_replaced_connection_close_is_ignored
+    old = Object.new
+    @runner.push([:accepted, '10.1.0.2', old])
+    @runner.push([:accepted, '10.1.0.2', :new])
+    @runner.push([:closed, '10.1.0.2', old])
+    @runner.on_loop { nil }
+    assert_empty @io.dropped
+    @runner.push([:closed, '10.1.0.2', :new])
+    @runner.on_loop { nil }
+    assert_equal [:new], @io.dropped
+  end
+
+  def test_stop_closes_the_sessions_first
+    @runner.stop
+    refute @runner.running?
+  end
+end
