@@ -144,7 +144,7 @@ module LDP
     end
 
     def length
-      @length || body.bytesize + 4
+      @length || Codec.computed("#{self.class.title} Message length", body.bytesize + 4, Codec::U16)
     end
 
     def encode
@@ -217,7 +217,9 @@ module LDP
       t, len, @message_id = octets.unpack('nnN')
       @u = (t & 0x8000) != 0
       parse_type(t & 0x7fff)
-      b = Codec.binary(octets.byteslice(8, [len - 4, 0].max) || '')
+      # Every octet given is kept, past the Message Length too. A PDU
+      # hands each message only its own (PDU#parse).
+      b = Codec.binary(octets.byteslice(8..) || '')
       @tlvs, @trailer = TLV.parse_all(b)
       @length = len unless len == b.bytesize + 4
     end
@@ -273,7 +275,7 @@ module LDP
       end
 
       def length
-        @length || @value.bytesize
+        @length || Codec.computed('Unknown Message length', @value.bytesize, Codec::U16)
       end
 
       def message_id
@@ -309,7 +311,7 @@ module LDP
         t, len = octets.unpack('nn')
         @u = (t & 0x8000) != 0
         @type = t & 0x7fff
-        @value = Codec.binary(octets.byteslice(4, len) || '')
+        @value = Codec.binary(octets.byteslice(4..) || '')
         @length = len unless len == @value.bytesize
       end
 

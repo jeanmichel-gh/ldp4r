@@ -57,7 +57,9 @@ eol.status.fatal?  # => false
 ## Wrong on purpose
 
 Building is never validated. Any version, length, bit or value goes
-out as asked; only a value too wide for its field is refused.
+out as asked; only a value too wide for its field is refused. A length
+the codec works out must fit its field too, or the wire would carry it
+wrapped; give `length:` to send another.
 
 ```ruby
 bad = LDP::PDU.new(version: 2, ldp_id: '10.0.0.1:0', messages: [{ type: :keepalive, message_id: 4, u: true, length: 9 }])
@@ -65,6 +67,21 @@ bad.to_shex  # => '0002000e0a0000010000820100090000000' + '4'
 LDP::TLV::GenericLabel.new(label: 16, length: 9, u: true).to_shex  # => '820000090000' + '0010'
 LDP::TLV::GenericLabel.new(raw: "\x01".b).to_shex  # => '0200000101'
 LDP::Message::LabelMapping.new(tlvs: [{ type: :generic_label, label: 3 }]).tlvs.size  # => 1
+```
+
+A length that lies stays as built when the object is read back from
+its octets, copied, or put inside another. Read alone, an object keeps
+every octet it is given. Inside a container, each part gets only the
+octets its own length gives it.
+
+```ruby
+short = LDP::TLV.new(type: :generic_label, label: 16, length: 2)
+short.to_shex  # => '0200000200000010'
+LDP::TLV.new(short.encode).to_shex  # => '0200000200000010'
+LDP::TLV.new(short).to_shex  # => '0200000200000010'
+LDP::Message.new(type: :label_mapping, message_id: 6, tlvs: [short]).tlvs.first.to_shex  # => '0200000200000010'
+LDP::FEC::TypedWildcard.new(LDP::FEC.element(typed_wildcard: :prefix, family: 1, info_length: 5)).to_shex  # => '0502050001'
+(LDP::TLV.new(type: :returned_pdu, octets: "x".b * 70_000).encode rescue 'refused')  # => 'refused'
 ```
 
 ## What cannot be read is kept

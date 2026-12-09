@@ -35,10 +35,15 @@ module ToHashCatalog
     [LDP::FEC::Wildcard, { wildcard: true }],
     [LDP::FEC::Prefix, { prefix: '10.0.0.2/32' }],
     [LDP::FEC::Prefix, { type: :prefix, family: 7, prefix_length: 8, octets: "\x0a".b }],
+    # A /33: built and kept for replay; Validation finds it on receive.
+    [LDP::FEC::Prefix, { type: :prefix, family: 1, prefix_length: 33, octets: "\x0a\x00\x00\x01\x80".b }],
     [LDP::FEC::TypedWildcard, { typed_wildcard: :prefix, family: 1 }],
+    [LDP::FEC::TypedWildcard, { typed_wildcard: :prefix, family: 1, info_length: 5 }],
+    [LDP::FEC::TypedWildcard, { typed_wildcard: :prefix, family: 1, info_length: 1 }],
     [LDP::FEC::Unknown, { type: 0x80, value: "\x01".b }],
     [LDP::TLV::FEC, { type: :fec, fec: [{ prefix: '10.0.0.2/32' }] }],
     [LDP::TLV::GenericLabel, { type: :generic_label, label: 16 }],
+    [LDP::TLV::GenericLabel, { type: :generic_label, label: 16, length: 2 }],
     [LDP::TLV::GenericLabel, { type: :generic_label, raw: "\x01".b, u: true, f: true, length: 9 }],
     [LDP::TLV::LabelRequestMessageId, { type: :label_request_message_id, message_id: 2 }],
     [LDP::TLV::AddressList, { type: :address_list, addresses: ['10.77.0.11', '10.0.0.1'] }],
@@ -74,7 +79,9 @@ module ToHashCatalog
                                         label_request_message_id: 7 }],
     [LDP::Message::Capability, { type: :capability, message_id: 11, optional: [{ type: :typed_wildcard_capability, state: false }] }],
     [LDP::Message::Unknown, { type: 0x3e00, value: "\x00\x00\x00\x01".b, u: true }],
-    [LDP::Message::KeepAlive, { type: :keepalive, message_id: 4, u: true, length: 9, trailer: "\x01".b }]
+    [LDP::Message::KeepAlive, { type: :keepalive, message_id: 4, u: true, length: 9, trailer: "\x01".b }],
+    [LDP::Message::KeepAlive, { type: :keepalive, message_id: 1, length: 4, trailer: "\xab\xcd".b }],
+    [LDP::Message::Unknown, { type: 0x3e00, value: "\x00\x00\x00\x01\x02".b, length: 4 }]
   ].freeze
 
   # The object a catalog hash builds, through the way in for its kind.
@@ -83,6 +90,19 @@ module ToHashCatalog
     elsif klass <= LDP::TLV then LDP::TLV.new(input)
     elsif klass <= LDP::Message then LDP::Message.new(input)
     else klass.new(input)
+    end
+  end
+
+  # The object inside its container, and where its octets start there:
+  # an element in a FEC TLV, a TLV in a Label Mapping after its FEC TLV,
+  # a message in a PDU. Nil for a PDU.
+  def self.contain(object)
+    case object
+    when LDP::FEC::Element then [LDP::TLV.new(type: :fec, fec: [object]), 4]
+    when LDP::TLV
+      fec = LDP::TLV.new(type: :fec, fec: [{ prefix: '10.0.0.1/32' }])
+      [LDP::Message.new(type: :label_mapping, message_id: 6, tlvs: [fec, object]), 8 + fec.encode.bytesize]
+    when LDP::Message then [LDP::PDU.new(ldp_id: '10.0.0.1:0', messages: [object]), 10]
     end
   end
 

@@ -90,6 +90,13 @@ docs/               building-objects.md, then daemon.md, sim.md,
   or TLV is kept with its octets and its U and F bits. A length that
   lies is kept as it came. `encode` gives back what arrived, byte for
   byte.
+  - An object read alone, or copied, keeps every octet it is given,
+    past its own length too. A container hands each part only the
+    octets its length gives it: `PDU#parse`, `TLV.parse_all`,
+    `FEC.parse_all`.
+  - A length the codec works out must fit its field, or it raises.
+    An explicit `length:` is sent as given. The catalog test compares
+    octets every way in and inside each container.
 - **Every class is built four ways:** from field values, a hash, its
   wire bytes or another instance. `encode` returns wire bytes,
   `to_hash` a hash that round trips through `new`, `to_s` tcpdump's

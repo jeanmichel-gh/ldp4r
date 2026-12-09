@@ -47,6 +47,15 @@ module LDP
       raise ArgumentError, "#{name} #{value.inspect} does not fit (0 to #{max})"
     end
 
+    # A length the codec computes, when it fits its field. One that does
+    # not would wrap on the wire, so it raises; an explicit length: is
+    # sent as given, and is how to send a length that lies.
+    def computed(name, value, max)
+      return value if value <= max
+
+      raise ArgumentError, "#{name} would be #{value}, past its field's #{max}; give length: to send another"
+    end
+
     def bool(value)
       value ? true : false
     end
