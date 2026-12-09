@@ -1,0 +1,282 @@
+# CLAUDE.md
+
+A guide for AI agents working on ldp4r. Read it before changing
+anything.
+
+## What this is
+
+ldp4r is a pure Ruby library to build, parse and check LDP (RFC 5036,
+with RFC 5561, 5918, 5919 and 6720), for routing labs and protocol
+tests, as bgp4r scripts BGP peers and bfd4r BFD. Its runtime needs only
+Ruby and its default gems. IPv4 first: transport and FECs.
+
+Programs will be built on the library:
+
+| Program | What it is |
+| --- | --- |
+| `ldp4rd` | a label switching router: discovery, sessions, label bindings for the IGP's prefixes, label routes in the kernel |
+| `ldp4r-cli` | `ldp4rd`'s client, over its socket |
+| `ldp4r-sim` | an injector and fault source, over HTTP: crafted messages and misbehaving peers |
+| `ldp4r capture` | LDP dissected for routescope's packet pane, one frame at a time |
+
+It is one of the owner's routing repositories, with bgp4r, ospfv2, isis,
+bfd4r, vtep4r and datalink-socket. routescope, the web console for
+their labs, will read `ldp4rd`. Neither program knows routescope exists.
+
+The design is routescope's `docs/design/ldp.md`, approved 2026-12-08.
+It is built to routescope's `docs/design/protocol-conventions.md`, the
+one way to build a protocol across the repositories, with its
+amendments 1 and 2. When this file does not say, do what those say,
+then what bfd4r does, then bgp4r and vtep4r.
+
+## Layout
+
+What is built so far is marked in "Where the work is going". The
+layout as the design has it:
+
+```
+ldp4r.rb            the entry point: requires the whole library
+ldp/pdu.rb          LDP::PDU: the header of RFC 5036 3.1, then messages
+ldp/message.rb      LDP::Message: the registry of messages (3.5, 3.7)
+ldp/message/        one file per message, and Unknown
+ldp/tlv.rb          LDP::TLV: the registry of TLVs (3.3, 3.8)
+ldp/tlv/            one file per TLV, and Unknown
+ldp/fec.rb          LDP::FEC: the FEC elements (3.4.1, RFC 5918)
+ldp/framer.rb       LDP::Framer: whole PDUs out of a TCP stream
+ldp/validation.rb   LDP::Validation: the receive rules, by finding
+ldp/session.rb      LDP::Session: one peer, the state machine of 2.5.4
+ldp/lsr.rb          LDP::Lsr: adjacencies, sessions, the label base
+ldp/fault.rb        LDP::Fault: the catalog of crafted messages
+ldp/behaviour.rb    LDP::Behaviour: peers that misbehave over time
+ldp/runtime/        the clock and the scheduler, as bfd4r's
+ldp/daemon/         ldp4rd and ldp4r-cli
+ldp/sim/            ldp4r-sim
+exe/                the programs
+test/unit/          the unit tier: one test file per source file
+test/unit/docs/     tests that hold docs/ to the code
+test/functional/    the functional tier: programs in one process
+test/interop/       the interop tier: against FRR's ldpd, root
+test/support/       helpers for the tests
+test/fixtures/      captures of FRR's ldpd
+docs/               building-objects.md, then daemon.md, sim.md,
+                    capture.md, fault-matrix.md
+```
+
+## Conventions
+
+- **Building and encoding are never validated, and that is a feature.**
+  This library is for negative testing. It must put on the wire any
+  version, length, type, flag, label or FEC, so a real LDP can be
+  watched handling them. Never add a check to a constructor, to
+  `encode` or to `to_hash` that refuses something merely invalid.
+  - Validation lives in one place, `ldp/validation.rb`, and runs only
+    on what was received. Each finding has its name, its section and
+    the action the RFC asks for, by its status code.
+  - A constructor may refuse only what it cannot represent at all, such
+    as a label above 2^20 - 1 or a length above 65535, since the
+    alternative is silently sending another value.
+- **Keep what you cannot read, and write it back.** An unknown message
+  or TLV is kept with its octets and its U and F bits. A length that
+  lies is kept as it came. `encode` gives back what arrived, byte for
+  byte.
+- **Every class is built four ways:** from field values, a hash, its
+  wire bytes or another instance. `encode` returns wire bytes,
+  `to_hash` a hash that round trips through `new`, `to_s` tcpdump's
+  form where it has one. `docs/building-objects.md` is the guide, and
+  a test runs it.
+  - **A String is always wire bytes.** A field that is a String goes in
+    a hash.
+  - **A constructor does not consume its String.** It reads with
+    `byteslice`, never `slice!`.
+- **Every codec class has an entry in `test/unit/to_hash_catalog.rb`.**
+  A test finds the classes in the code and fails on one without.
+- **Tests check round trips** against real captures where there is one.
+  One test file per source file, with the same name and `_test.rb`.
+- **Every Validation rule has a test named for it.** A test fails on a
+  rule without one.
+- **Runtime gems: none.** `json`, `socket` and `yaml` ship with Ruby.
+  A gem needs a reason in the pull request.
+- **One thread owns the protocol state.** Socket readers and the API
+  only hand work to it.
+- Do not redefine methods of standard library classes.
+- Do not mutate string literals. CI runs with
+  `--enable-frozen-string-literal`. An octet buffer is `String.new`,
+  which is binary, never `+''`.
+- Two space indent.
+- A new Ruby file starts with the GPL header of `ldp/pdu.rb`, with
+  "This file is part of LDP4R". The license for now is GPL 3 or later,
+  until the owner reviews the licenses of all the repositories
+  together.
+
+## Time and execution
+
+As isis and bfd4r (routescope `docs/design/protocol-conventions.md`,
+part 8):
+
+- **Protocol code never reads the system clock and never sleeps.**
+  `LDP::Session` and `LDP::Lsr` are told the time with each call and
+  answer with bytes to send and events; they keep no thread, socket or
+  clock.
+- Time is seconds as a Float, on a monotonic clock.
+- Randomness is injected, so a test with a seed runs the same every
+  time.
+- A time guard test scans `ldp/` for `Time.now`,
+  `Process.clock_gettime` and `sleep`. Only `ldp/runtime/clock.rb` may
+  read the system clock.
+
+## Labels and the kernel
+
+From the design, and the reason for most of ldp4rd's care:
+
+- ldp4rd's labels come from a block of its own, 24000 to 31999 by
+  default. The block is the only guard on the kernel's label table,
+  since the kernel ignores the protocol on a label route's delete. Every
+  writer in a network namespace has a disjoint range; ldp4rd refuses to
+  start on an overlap, or with `net.mpls.platform_labels` below its
+  block.
+- Protocol 193 (`ldp`) has one owner per network namespace: ldp4rd
+  holds the abstract Unix socket `\0ldp4r-proto-193` while it runs, and
+  never runs beside FRR's `ldpd` or another ldp4rd.
+- The IGP's route is never touched. ldp4rd never sends a route
+  `replace`: a delete qualified by protocol 193, then an exclusive add.
+
+## Other daemons are for interop
+
+FRR's `ldpd` is what ldp4r is tested against, in the wire tests, the
+fault matrix and routescope's labs. It does not replace it. Released
+FRR only, never FRR built from master: the runner's Ubuntu package in
+CI, and `quay.io/frrouting/frr:10.7.1` on ospflab.
+
+## Interop in stages, and receive policies
+
+routescope's `docs/design/protocol-conventions.md`, amendments 1 and 2
+(approved 2026-12-08, routescope #519), hold in every protocol
+repository:
+
+- **Wire interop while a feature is built.** One small required test
+  in `test/interop`: each side originates the feature's information
+  where it supports it, and each reads the other's. For LDP: discovery,
+  the session, and a label exchange, against FRR's `ldpd` in network
+  namespaces.
+- **Correctness from our own tests**: the catalog, the test tiers, our
+  own router in namespaces. FRR is not the reference.
+- **The required gate.** Every interop test already in CI stays. A
+  feature that claims mixed-vendor forwarding has one required test of
+  that claim: a packet across a chain with ldp4rd and FRR on the path.
+- **FRR's behaviour last.** FRR as the router under test, and the
+  fault matrix's FRR column, run as the design's step 9, after the
+  gate. The matrix marks each peer column run, deferred or skipped; our
+  own receiver's column is required. What this finds in FRR is
+  recorded, not chased.
+- **What ran is recorded**: each CI job prints the version of native
+  FRR, and the digest of each FRR image it pulls. Images stay named by
+  tag.
+- **Receive policies** keep decoding, a finding's disposition and
+  permission to change state apart. `:rfc` and `:lenient` change
+  protocol state the same way; `:lenient` only logs and captures more.
+  `:strict` escalates a finding only where its rule allows a choice.
+
+## Running tests
+
+```sh
+bundle exec ruby test/run_unit.rb
+bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
+```
+
+The interop tier runs against FRR's `ldpd`, natively in network
+namespaces, or in a container from an image when `LDP4R_FRR_IMAGE`
+names one. A case omits without FRR unless `LDP4R_REQUIRE_FRR` is set;
+CI sets it. On ospflab the native `ldpd` is confined by an AppArmor
+profile; changing it needs the owner's word, so use the image there.
+
+## Rules for agents
+
+- Work on a branch named `claude/<short-topic>`. Never push to master.
+- Do not stack a pull request on another one's branch.
+- One topic per pull request. Small diffs.
+- Run the full unit suite before opening a pull request. All tests
+  must pass.
+- New behaviour needs a test. A fix needs a test that failed before it.
+  **Check that the proof proved something:** break the code on
+  purpose and see the test fail. Commit before you break it.
+- Nothing is merged without the owner's explicit word.
+- Larger work starts with a design in routescope's `docs/design/`,
+  approved by the owner before any code.
+- Update a branch by rebasing on `origin/master` and pushing with
+  `--force-with-lease`. Do not merge master into it.
+- Cite the RFC section in a comment when you write wire format logic.
+  Open the RFC and check the section against its text. Never cite from
+  memory. The RFCs are in routescope's `specs/rfc/`.
+- Measure rather than recall: what a router sends, what tcpdump prints.
+- Work out what the code was built to do before concluding it is
+  wrong. Say "I do not know why this is like this" until you know.
+- Do not delete or weaken a test to make a change pass.
+- If you find a bug you are not fixing, list it in the pull request.
+- Keep this file true in the pull request that makes it false.
+- Nothing about routescope's cloud plans goes in this repository: not
+  its documents, this file, branches, commits or pull requests. It is
+  public.
+- Write in plain, short sentences: code comments, documents, pull
+  requests.
+
+## Sharing ospflab with other sessions
+
+Many sessions work on ospflab at once, each on its own topic. These
+rules keep one from undoing another's work: rebuilding an image under a
+lab, stopping a gate halfway, editing a lab's files. The reasons are in
+routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
+
+1. **An image tagged `:latest` is master.** `~/routescope/tools/vm-update.sh`
+   builds it from master. To run a branch or a commit, build it under
+   its own tag, `NAME:SHORTSHA`, with
+   `~/routescope/tools/vm-build REPO REF --for PURPOSE`, and remove it with
+   `--rm` when its runs are done (routescope `docs/vm-build.md`). Never
+   build `NAME:latest` from a branch.
+2. **The checkouts in `~` stay on main or master.** vm-update pulls them.
+   Branch work happens in worktrees, never in `~/REPO`.
+3. **Do not edit `~/labs`.** To run a lab on another image or with other
+   files, `routescope-labs fork LAB NAME` copies it to `~/labs/local/NAME`
+   under a lab name of its own, so its containers do not collide with the
+   original's. Edit the copy, and `routescope-labs retire NAME` when done.
+4. **Take the VM's lock around what disturbs others**,
+   `~/routescope/tools/vm-lock` (routescope `docs/vm-lock.md`):
+   - `exclusive` to restart Docker or routescope, or to stop or redeploy
+     a lab you did not start. vm-update takes it itself.
+   - `shared` for a gate or a scenario run.
+
+   Run it as the VM's user, with `sudo` inside the command. It waits up
+   to 15 minutes; when it gives up (exit 75), ask the user before trying
+   again.
+5. **A gate's containers have the names of routescope's copy of its
+   lab**, `clab-LAB-NODE`. Until the gates run under a name of their own,
+   stop routescope's copy through routescope before a gate, and start it
+   again after, both under the lock.
+6. **A lab run outside routescope** (one only on a branch, deployed by
+   hand) is named in `~/vm-changes.md`, with the folder it came from.
+7. **Each entry in `~/vm-changes.md` names the session** that made it.
+
+On ospflab, the AppArmor profiles of FRR's `ospfd`, `bfdd` and `ldpd`
+are loaded. Any AppArmor change, for `ldpd` too, needs the owner's
+word.
+
+## Where the work is going
+
+The steps are in routescope's `docs/design/ldp.md`, "Work". Each is a
+pull request with its tests.
+
+| Step | Status |
+| --- | --- |
+| 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In progress |
+| 2. `Session` and `Lsr` on a manual clock | Not started |
+| 3. `Fault` and `Behaviour`, the functional tier | Not started |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
+| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
+| 6. MD5 and GTSM, then targeted sessions | Not started |
+| 7. routescope: the integration, then its views | Not started |
+| 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
+| 9. FRR's column of the fault matrix, and the behaviours against it | Not started |
+
+Later, each with its own design: the L3VPN over LDP lab; SR and LDP,
+coexistence then interworking (RFC 8661); LDP-IGP synchronization
+(RFC 5443); IPv6 (RFC 7552); graceful restart (RFC 3478); mLDP.
