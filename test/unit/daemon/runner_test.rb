@@ -74,6 +74,27 @@ class Runner_Test < Test::Unit::TestCase
     assert_equal [:new], @io.dropped
   end
 
+  # A datagram shorter than the LDP header is discarded (RFC 5036
+  # 3.5.1.2.1), with a finding, and the loop goes on.
+  def test_a_truncated_hello_leaves_the_loop_running
+    @runner.push([:hello, 'e0', '10.1.0.2', "\x00\x01\x00".b, 1])
+    assert_equal '10.0.0.9', @runner.on_loop { _1.lsr.lsr_id }
+    e = @core.events.since(0).find { _1.kind == :finding }
+    assert_match(/bad_pdu_length/, e&.message)
+  end
+
+  # Whatever a job raises, the loop logs it and goes on.
+  def test_a_job_that_raises_leaves_the_loop_running
+    logged = []
+    @runner.stop
+    @runner = Daemon::Runner.new(core: @core, io: @io, logger: ->(l, m) { logged << [l, m] }).start
+    def @core.receive_hello(*) = raise(NoMethodError, 'boom')
+    @runner.push([:hello, 'e0', '10.1.0.2', 'x', 1])
+    assert_equal '10.0.0.9', @runner.on_loop { _1.lsr.lsr_id }
+    assert @runner.running?
+    assert_equal [[:error, 'hello from 10.1.0.2 on e0: NoMethodError: boom']], logged
+  end
+
   def test_stop_closes_the_sessions_first
     @runner.stop
     refute @runner.running?

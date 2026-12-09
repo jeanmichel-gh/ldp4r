@@ -74,7 +74,7 @@ module LDP
         end
         injector = Injector.new(clock: Runtime::MonotonicClock.new, make_io: make_io,
                                 push: ->(job) { runner.push(job) })
-        runner = Daemon::Runner.new(core: injector, io: injector.sockets).start
+        runner = Daemon::Runner.new(core: injector, io: injector.sockets, logger: logger).start
         http = Http.new(injector, bind: addr[:bind], port: addr[:port], logger: logger,
                                   on_loop: ->(&b) { runner.on_loop(&b) }).start
         logger.call(:info, "ldp4r-sim #{LDP::VERSION}: API on http://#{addr[:bind]}:#{http.port}")

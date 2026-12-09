@@ -200,6 +200,14 @@ module LDP
     # A Targeted Hello may come on any socket, and interface is then
     # not its adjacency's: it is the peer's, by address (2.4.2).
     def receive_hello(interface, source, octets, now, ttl: nil)
+      # 3.5.1.2.1: a malformed discovery PDU is silently discarded. One
+      # shorter than the header does not decode: Validation names it
+      # from the octets, and PDU.new keeps refusing it.
+      if octets.bytesize < PDU::HEADER
+        found = Validation.check(octets, transport: :udp)
+        return [Event.new(:finding, { from: source, interface: interface, findings: found.map(&:to_s) })]
+      end
+
       pdu = PDU.new(octets)
       found = Validation.check(pdu, transport: :udp, ttl: ttl, no_password: no_password?(pdu.ldp_id))
       out = found.empty? ? [] : [Event.new(:finding, { from: source, interface: interface, findings: found.map(&:to_s) })]

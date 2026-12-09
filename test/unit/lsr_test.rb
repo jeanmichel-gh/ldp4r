@@ -228,6 +228,19 @@ class Lsr_Test < Test::Unit::TestCase
     refute_nil lsr.sessions['10.0.0.2:0'], 'the session stays on the targeted one'
   end
 
+  # 3.5.1.2.1: a datagram shorter than the header is discarded, with a
+  # finding; the codec's constructor still refuses it.
+  def test_a_truncated_hello_is_discarded
+    lsr = targeted_lsr
+    (0..9).each do |n|
+      out = lsr.receive_hello('e0', '10.1.0.2', "\x00\x01".b.ljust(n, "\x00").byteslice(0, n), 0)
+      assert_equal [:finding], out.map(&:kind), "#{n} octets"
+      assert_match(/bad_pdu_length/, out.first.data[:findings].first)
+    end
+    assert_empty lsr.adjacencies
+    assert_raise(ArgumentError) { PDU.new("\x00".b * 9) }
+  end
+
   def test_the_smaller_hello_hold_time
     lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, hello_hold_time: 30)
     hello = PDU.new(ldp_id: '10.0.0.2:0', messages: [{ type: :hello, message_id: 0, common_hello: { hold_time: 45 } }])

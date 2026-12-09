@@ -34,8 +34,10 @@ module LDP
 
       # io: the sockets (Io), or anything that answers act, adopt,
       # current? and drop. routes: a callable answering the kernel's
-      # routes as Lsr::Route, called again on each :routes.
-      def initialize(core:, io:, routes: -> { [] })
+      # routes as Lsr::Route, called again on each :routes. logger:
+      # (level, message), for a job that raised.
+      def initialize(core:, io:, routes: -> { [] }, logger: ->(_l, _m) {})
+        @log = logger
         @core = core
         @io = io
         @routes = routes
@@ -86,16 +88,29 @@ module LDP
           while job
             return if job[0] == :stop
 
-            work(job)
+            guard(job) { work(job) }
             job = @queue.empty? ? nil : @queue.pop
           end
           # One dump for a burst of route changes.
           if @routes_changed
             @routes_changed = false
-            act(@core.update_routes(@routes.call))
+            guard([:routes]) { act(@core.update_routes(@routes.call)) }
           end
-          act(@core.tick) if @core.next_due && @core.next_due <= @clock.now
+          guard([:tick]) { act(@core.tick) } if @core.next_due && @core.next_due <= @clock.now
         end
+      end
+
+      # The one thread owns the protocol: a job that raises is logged, and
+      # the loop goes on with the next.
+      def guard(job)
+        yield
+      rescue StandardError => e
+        what = case job[0]
+               when :hello then "hello from #{job[2]} on #{job[1]}"
+               when :connected, :accepted, :failed, :bytes, :closed then "#{job[0]} #{job[1]}"
+               else job[0].to_s
+               end
+        @log.call(:error, "#{what}: #{e.class}: #{e.message}")
       end
 
       def work(job)
