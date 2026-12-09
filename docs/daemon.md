@@ -43,13 +43,37 @@ igp_protocols: [isis, ospf]      # the routes that may get an overlay
 labels: { first: 24000, last: 31999 }
 other_labels:                    # every other writer's range in the namespace
   - { name: isisd srgb, first: 16000, last: 23999 }
+passwords:                       # LSR ID: its TCP MD5 key, 1 to 80 octets
+  10.0.0.2: sekrit
+gtsm: true                       # the default
 ```
 
 The label block must not overlap any range in `other_labels`. The
 kernel does not guard its label table by protocol, so the block is the
 only thing that keeps ldp4rd's label routes apart from another
-daemon's. MD5, GTSM and targeted sessions come with step 6; until then
-the file refuses their keys.
+daemon's. Targeted sessions come later in step 6; until then the file
+refuses `targeted` and `accept_targeted`.
+
+## MD5 and GTSM
+
+**TCP MD5** (RFC 5036 2.9.2): each LSR ID in `passwords` gets its key
+on the session's sockets, the listener's and the one ldp4rd dials,
+before the first SYN. The kernel signs every segment and drops one
+without the right digest, with no answer. With any password, ldp4rd
+ignores Hellos from an LSR it has no password for, so every neighbor
+needs one. FRR's side is `neighbor LSR-ID password KEY` under
+`mpls ldp`.
+
+**GTSM** (RFC 6720): ldp4rd sets the G flag in its Link Hellos unless
+`gtsm: false`. When a neighbor's Link Hellos set it too, the session
+goes with TTL 255, and the kernel drops what arrives below 255
+(`IP_MINTTL`, counted as `TCPMinTTLDrop` in `/proc/net/netstat`). A
+change of G holds from the next connection. The listener answers a
+SYN at 255 once any neighbor has GTSM.
+
+`show.neighbors` gives each session's `authentication` (`md5` or null)
+and `gtsm`. `show.configuration` gives the passwords as written:
+routescope's Config pane masks them, as it does bgp4rd's.
 
 ```sh
 ldp4rd -f /etc/ldp4r/ldp4rd.yml

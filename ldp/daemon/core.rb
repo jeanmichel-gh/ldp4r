@@ -41,7 +41,7 @@ module LDP
     #   core.receive('10.1.0.2', octets)
     #   core.tick if core.next_due <= clock.now
     class Core
-      SOCKET_ACTIONS = [Lsr::SendHello, Lsr::Connect, Lsr::Send, Lsr::Close].freeze
+      SOCKET_ACTIONS = [Lsr::SendHello, Lsr::Secure, Lsr::Connect, Lsr::Send, Lsr::Close].freeze
 
       # Lsr's events, as the stream's kinds.
       KIND = {

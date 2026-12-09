@@ -97,6 +97,10 @@ module LDP
                 :capabilities, :peer_capabilities, :sent, :received, :findings,
                 :end_of_lib_sent, :end_of_lib_received, :backoff, :retry_at,
                 :operational_since, :last_reason
+    # Set by the Lsr, for show.neighbors: true when GTSM is enforced
+    # (RFC 6720 2.3), and :md5 when the connection carries TCP MD5
+    # (RFC 5036 2.9.2). The sockets do both; the session only reports.
+    attr_accessor :gtsm, :authentication
 
     # local_id, peer_id   LDP Identifiers, "A.B.C.D:0"; peer_id nil when a
     #                     connection came from an address no Hello named,
@@ -274,7 +278,8 @@ module LDP
         mode: @mode, capabilities: @capabilities, peer_capabilities: @peer_capabilities,
         sent: @sent.dup, received: @received.dup, end_of_lib_sent: @end_of_lib_sent,
         end_of_lib_received: @end_of_lib_received, backoff: @backoff, retry_at: @retry_at,
-        operational_since: @operational_since, last_reason: @last_reason }
+        operational_since: @operational_since, last_reason: @last_reason, gtsm: @gtsm || false,
+        authentication: @authentication }
     end
 
     private

@@ -63,9 +63,28 @@ class Config_Test < Test::Unit::TestCase
     refused(/unknown labels key size/, labels: { 'first' => 1000, 'last' => 2000, 'size' => 3 })
   end
 
-  def test_step_6_keys_are_refused_saying_so
-    refused(/password not built yet.*step 6/, password: 'x')
-    refused(/targeted not built yet/, targeted: ['10.0.0.9'])
+  def test_targeted_keys_are_refused_saying_so
+    refused(/targeted not built yet.*later in step 6/, targeted: ['10.0.0.9'])
+    refused(/accept_targeted not built yet/, accept_targeted: true)
+  end
+
+  # RFC 5036 2.9.2 and RFC 6720 2.2: a key per LSR ID, and G on unless
+  # turned off.
+  def test_passwords_and_gtsm
+    c = config
+    assert_equal [{}, true], [c.passwords, c.gtsm]
+    c = config(passwords: { '10.0.0.2' => 'sekrit', '10.0.0.3' => 1234 }, gtsm: false, interfaces: { 'e0' => '10.1.0.1' })
+    assert_equal({ '10.0.0.2' => 'sekrit', '10.0.0.3' => '1234' }, c.passwords)
+    assert_equal [c.passwords, false], c.lsr_options.values_at(:passwords, :gtsm)
+    lsr = LDP::Lsr.new(**c.lsr_options)
+    assert_equal [false], lsr.start(0).map { _1.pdu.messages.first.common_hello.gtsm? }
+    assert_equal c.to_hash, Config.new(YAML.safe_load(YAML.dump(JSON.parse(JSON.dump(c.to_hash))))).to_hash
+    refused(/unknown key password\b/, password: 'x')
+    refused(/passwords is a mapping/, passwords: ['x'])
+    refused(/passwords "x" is not an IPv4 address/, passwords: { 'x' => 'k' })
+    refused(/passwords 10.0.0.2: a password is 1 to 80 octets/, passwords: { '10.0.0.2' => '' })
+    refused(/passwords 10.0.0.2: a password is 1 to 80 octets/, passwords: { '10.0.0.2' => 'k' * 81 })
+    refused(/gtsm is true or false/, gtsm: 'yes')
   end
 
   def test_needs_a_router_id

@@ -160,6 +160,23 @@ class Lab
     ['ip', 'netns', 'exec', @ours_ns, *argv]
   end
 
+  # More lines under mpls ldp, such as a neighbor's password, checked
+  # in the running configuration as configure_ldp checks its own. The
+  # neighbor's password shows as written.
+  def frr_ldp(*lines, expect: lines.last)
+    ok = wait_for(30) do
+      frr_multi(['configure terminal', 'mpls ldp', *lines, 'end'])
+      frr('show running-config').include?(expect)
+    end
+    raise "FRR did not take #{lines.inspect}" unless ok
+  end
+
+  # A command's output in FRR's network namespace.
+  def frr_ns(cmd)
+    argv = Lab.image ? ['nsenter', '-t', @pid.to_s, '-n', 'sh', '-c', cmd] : ['ip', 'netns', 'exec', @peer_ns, 'sh', '-c', cmd]
+    Open3.capture2(*argv).first
+  end
+
   def wait_for(timeout = 30)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     until (got = yield)

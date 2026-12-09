@@ -35,9 +35,7 @@ module FaultMatrix
   NOT_RUN = {
     advertisement_mode: 'ldp4rd accepts the mode the 3.5.3 rule picks, always',
     max_pdu_length: 'ldp4rd accepts every Max PDU Length',
-    end_of_lib_unasked: 'ldp4rd always announces Unrecognized Notification',
-    gtsm_ttl: 'GTSM is step 6',
-    hello_without_password: 'MD5 is step 6'
+    end_of_lib_unasked: 'ldp4rd always announces Unrecognized Notification'
   }.freeze
 
   def expects(e)
@@ -78,6 +76,8 @@ module FaultMatrix
     when :notify
       out.match?(/(\A|, )#{e[:status]}(;|,)/) && out.include?('session kept') && out.include?('state unchanged')
     when :use_first then out.include?('uses 10.0.0.2')
+    when :drop then out.start_with?('dropped') && out.include?('session kept')
+    when :ignore_message then out.start_with?('ignored')
     end
   end
 
@@ -114,6 +114,12 @@ module FaultMatrix
     lines << '  adjacency names. Its cell says whether ldp4rd closed that'
     lines << '  connection, and kept the session with the adjacent peer.'
     lines << '- An entry over UDP goes as a Hello.'
+    lines << '- `gtsm_ttl` goes on a session with GTSM, both Hellos with G, sent with'
+    lines << '  TTL 254 for 3 s. Its cell counts `TCPMinTTLDrop` in ldp4rd\'s'
+    lines << '  namespace, and the KeepAlives ldp4rd read, over 2 s.'
+    lines << '- `hello_without_password` goes to an ldp4rd started again with a'
+    lines << '  password for another LSR only. Its cell says whether ldp4rd made an'
+    lines << '  adjacency with ldp4r-sim (`show.discovery`).'
     lines << ''
     lines << 'A cell says which Notifications ldp4rd sent, read by ldp4r-sim, and'
     lines << 'whether ldp4rd kept the session (`ldp4r-cli show.neighbors`). For an'

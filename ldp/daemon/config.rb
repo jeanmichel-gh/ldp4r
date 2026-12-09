@@ -22,6 +22,7 @@
 
 require 'yaml'
 require 'ipaddr'
+require 'ldp/daemon/protect'
 
 module LDP
   module Daemon
@@ -44,15 +45,19 @@ module LDP
     #   labels: { first: 24000, last: 31999 }
     #   other_labels:                # every other writer's range in the namespace
     #     - { name: isisd srgb, first: 16000, last: 23999 }
+    #   passwords:                   # LSR ID: TCP MD5 key (RFC 5036 2.9.2)
+    #     10.0.0.2: sekrit
+    #   gtsm: true                   # G in Link Hellos (RFC 6720 2.2), the default
     #
-    # Targeted neighbors, passwords and GTSM come with step 6; until
-    # then the file refuses them, saying so.
+    # With any password, Hellos from an LSR without one are ignored
+    # (2.9.2), so every neighbor needs one. Targeted neighbors come
+    # later in step 6; until then the file refuses them, saying so.
     class Config
       class Error < StandardError; end
 
       TOP = %w[socket lsr_id transport_address interfaces addresses hello_interval hello_hold_time keepalive_time
-               control fecs igp_protocols labels other_labels].freeze
-      LATER = %w[targeted accept_targeted password passwords gtsm].freeze
+               control fecs igp_protocols labels other_labels passwords gtsm].freeze
+      LATER = %w[targeted accept_targeted].freeze
       RANGE = %w[name first last].freeze
       DEFAULT_SOCKET = '@ldp4rd'
       DEFAULT_LABELS = (24_000..31_999).freeze
@@ -64,7 +69,7 @@ module LDP
       PROTOCOLS = { 'isis' => 187, 'ospf' => 188, 'bgp' => 186, 'rip' => 189, 'static' => 4, 'kernel' => 2 }.freeze
 
       attr_reader :socket, :lsr_id, :transport_address, :interfaces, :addresses, :hello_interval, :hello_hold_time,
-                  :keepalive_time, :control, :fecs, :igp_protocols, :labels, :other_labels
+                  :keepalive_time, :control, :fecs, :igp_protocols, :labels, :other_labels, :passwords, :gtsm
 
       def self.load(path)
         new(YAML.safe_load(File.read(path), filename: path) || {})
@@ -82,7 +87,7 @@ module LDP
 
         h = hash.transform_keys(&:to_s)
         later = h.keys & LATER
-        raise Error, "#{later.join(', ')} not built yet: MD5, GTSM and targeted sessions are step 6" unless later.empty?
+        raise Error, "#{later.join(', ')} not built yet: targeted sessions come later in step 6" unless later.empty?
 
         refuse(h.keys - TOP, 'key')
         @socket = (h['socket'] || DEFAULT_SOCKET).to_s
@@ -98,6 +103,10 @@ module LDP
         @igp_protocols = Array(h['igp_protocols'] || %w[isis ospf]).map { protocol(_1) }
         @labels = h.key?('labels') ? range(h['labels'], 'labels') : DEFAULT_LABELS
         @other_labels = Array(h['other_labels']).map { range(_1, 'other_labels', named: true) }
+        @passwords = parse_passwords(h['passwords'] || {})
+        @gtsm = h.fetch('gtsm', true)
+        raise Error, "gtsm is true or false, not #{@gtsm.inspect}" unless [true, false].include?(@gtsm)
+
         check_block
       end
 
@@ -105,7 +114,8 @@ module LDP
       def lsr_options
         { lsr_id: @lsr_id, transport_address: @transport_address, interfaces: @interfaces, addresses: @addresses,
           hello_interval: @hello_interval, hello_hold_time: @hello_hold_time, keepalive_time: @keepalive_time,
-          control: @control, fecs: @fecs, igp_protocols: @igp_protocols, labels: @labels }
+          control: @control, fecs: @fecs, igp_protocols: @igp_protocols, labels: @labels, passwords: @passwords,
+          gtsm: @gtsm }
       end
 
       # net.mpls.platform_labels must take the whole block: the kernel
@@ -123,7 +133,8 @@ module LDP
           addresses: @addresses, hello_interval: @hello_interval, hello_hold_time: @hello_hold_time,
           keepalive_time: @keepalive_time, control: @control, fecs: @fecs, igp_protocols: @igp_protocols,
           labels: { first: @labels.first, last: @labels.last },
-          other_labels: @other_labels.map { { name: _1[:name], first: _1[:range].first, last: _1[:range].last } } }
+          other_labels: @other_labels.map { { name: _1[:name], first: _1[:range].first, last: _1[:range].last } },
+          passwords: @passwords, gtsm: @gtsm }
       end
 
       private
@@ -157,6 +168,23 @@ module LDP
         a.to_s
       rescue IPAddr::Error
         raise Error, "#{what} #{value.inspect} is not an IPv4 address"
+      end
+
+      # LSR ID => key. YAML reads 1234 as a number: its digits are the
+      # key, as bgp4rd takes it.
+      def parse_passwords(value)
+        raise Error, 'passwords is a mapping of LSR ID to key' unless value.is_a?(Hash)
+
+        value.to_h do |id, key|
+          lsr = address(id, 'passwords')
+          k = key.is_a?(Integer) ? key.to_s : key
+          begin
+            Protect.check(k, "passwords #{lsr}")
+          rescue ArgumentError => e
+            raise Error, e.message
+          end
+          [lsr, k]
+        end
       end
 
       def seconds(h, key, default)

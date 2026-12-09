@@ -24,6 +24,7 @@ require 'socket'
 require 'ipaddr'
 require 'ldp/pdu'
 require 'ldp/lsr'
+require 'ldp/daemon/protect'
 
 module LDP
   module Daemon
@@ -32,9 +33,14 @@ module LDP
     # - a UDP socket per interface on port 646, bound to the device and
     #   joined to 224.0.0.2, all routers on this subnet (RFC 5036 2.4.1).
     #   Hellos go with TTL 1 (RFC 6720 2.2); the TTL of each Hello read
-    #   comes with it, for GTSM in step 6;
+    #   comes with it;
     # - one TCP listener on the transport address, port 646, and a
-    #   connection from it for each session we open (2.5.2).
+    #   connection from it for each session we open (2.5.2);
+    # - each session's protection, from the Lsr's Secure (Protect): its
+    #   MD5 key on the listener and on the socket we dial, before the
+    #   SYN; with GTSM, TTL 255 out and a minimum of 255 in, on the
+    #   socket we dial before connect and on the one accepted before it
+    #   is read.
     #
     # Reader threads only push what they read; everything else runs on the
     # Runner's thread, which calls act with the Lsr's socket actions.
@@ -50,6 +56,8 @@ module LDP
       # What ldp4r-sim sends that an Lsr never would: octets as given on
       # a session, and a Hello to any address with any TTL.
       Raw = Struct.new(:address, :octets)
+      # The TTL the session's segments go with from now.
+      SetTtl = Struct.new(:address, :ttl)
       RawHello = Struct.new(:interface, :to, :octets, :ttl)
       # A connection of its own from source, the octets written, and what
       # comes back until the peer closes it or PROBE_WAIT passes. The
@@ -76,6 +84,9 @@ module LDP
         @udp = {}
         @conns = {}
         @threads = []
+        # address => Lsr::Secure, read by the accept thread too.
+        @secure = {}
+        @lock = Mutex.new
       end
 
       def start
@@ -96,10 +107,12 @@ module LDP
         actions.each do |a|
           case a
           when Lsr::SendHello then hello(a)
+          when Lsr::Secure then secure(a)
           when Lsr::Connect then connect(a.address)
           when Lsr::Send then write(a.address, a.pdu.encode)
           when Lsr::Close then @conns.delete(a.address)&.close
           when Raw then write(a.address, a.octets)
+          when SetTtl then @conns[a.address]&.then { Protect.ttl(_1, a.ttl) }
           when RawHello then raw_hello(a)
           when Probe then probe(a)
           end
@@ -177,11 +190,39 @@ module LDP
         s&.close
       end
 
+      # The listener holds the key of every peer that has one, and sends
+      # at 255 once any peer has GTSM, so the SYN-ACK passes its minimum.
+      def secure(a)
+        old = @lock.synchronize { @secure.fetch(a.address, nil).tap { @secure[a.address] = a } }
+        Protect.md5(@server, a.address, a.password) if @server && (a.password || old&.password)
+        Protect.gtsm(@server, nil) if @server && a.min_ttl
+        # A connection accepted before the Secure came: from now on.
+        @conns[a.address]&.then { Protect.gtsm(_1, a.min_ttl) } if a.min_ttl
+      rescue SystemCallError => e
+        @log.call(:warn, "secure #{a.address}: #{e.message}")
+      end
+
+      def secured(address) = @lock.synchronize { @secure[address] }
+
+      # Socket.tcp sets no option before connect; the key and the TTL must
+      # be there for the SYN.
       def connect(address)
+        sec = secured(address)
         @threads << Thread.new do
-          s = Socket.tcp(address, @port, @transport, nil, connect_timeout: CONNECT_TIMEOUT)
+          s = Socket.new(:INET, :STREAM)
+          s.bind(Addrinfo.tcp(@transport, 0))
+          Protect.md5(s, address, sec.password) if sec&.password
+          Protect.gtsm(s, sec.min_ttl) if sec&.min_ttl
+          to = Addrinfo.tcp(address, @port)
+          if s.connect_nonblock(to, exception: false) == :wait_writable
+            raise Errno::ETIMEDOUT, "no answer in #{CONNECT_TIMEOUT} s" unless s.wait_writable(CONNECT_TIMEOUT)
+
+            err = s.getsockopt(:SOCKET, :ERROR).int
+            raise SystemCallError.new("connect to #{address}", err) unless err.zero?
+          end
           @push.call([:connected, address, s])
         rescue SystemCallError, IOError => e
+          s&.close
           @push.call([:failed, address, e.message])
         end
       end
@@ -213,7 +254,11 @@ module LDP
       def accept_loop
         loop do
           c = @server.accept
-          @push.call([:accepted, c.remote_address.ip_address, c])
+          address = c.remote_address.ip_address
+          # Before anything is read: RFC 6720 2.3 checks every segment.
+          sec = secured(address)
+          Protect.gtsm(c, sec.min_ttl) if sec&.min_ttl
+          @push.call([:accepted, address, c])
         end
       rescue IOError, SystemCallError
         nil

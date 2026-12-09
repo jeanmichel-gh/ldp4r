@@ -87,6 +87,70 @@ class Lsr_Test < Test::Unit::TestCase
     assert_equal %i[adjacency_up session_created], acts.map(&:kind)
   end
 
+  def g_hello(gtsm:, targeted: false, id: '10.0.0.2')
+    PDU.new(ldp_id: "#{id}:0", messages: [{ type: :hello, message_id: 0,
+                                            common_hello: { hold_time: 0, gtsm: gtsm, targeted: targeted },
+                                            transport_address: id }]).encode
+  end
+
+  # RFC 6720 2.2: unless configured otherwise, a Link Hello sets G.
+  def test_link_hellos_set_g_unless_gtsm_is_off
+    on = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' })
+    off = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, gtsm: false)
+    assert_equal [true], on.start(0).map { _1.pdu.messages.first.common_hello.gtsm? }
+    assert_equal [false], off.start(0).map { _1.pdu.messages.first.common_hello.gtsm? }
+  end
+
+  # RFC 6720 2.3: GTSM when both Hellos set G, and not when the peer's
+  # does not, or when ours does not.
+  def test_gtsm_when_both_hellos_set_g
+    lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' })
+    acts = lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true), 0)
+    sec = acts.grep(Lsr::Secure)
+    assert_equal [['10.0.0.2:0', '10.0.0.2', nil, 255]], sec.map(&:to_a)
+    assert_equal [true, nil], lsr.sessions['10.0.0.2:0'].to_hash.values_at(:gtsm, :authentication)
+    assert_empty lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true), 1).grep(Lsr::Secure), 'no change, no Secure'
+    # The peer stops setting G: the next connection has no GTSM.
+    acts = lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: false), 2)
+    assert_equal [['10.0.0.2:0', '10.0.0.2', nil, nil]], acts.grep(Lsr::Secure).map(&:to_a)
+    assert_equal false, lsr.sessions['10.0.0.2:0'].gtsm
+
+    plain = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' })
+    assert_empty plain.receive_hello('e0', '10.1.0.2', g_hello(gtsm: false), 0).grep(Lsr::Secure)
+    off = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, gtsm: false)
+    assert_empty off.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true), 0).grep(Lsr::Secure)
+    assert_equal false, off.sessions['10.0.0.2:0'].gtsm
+  end
+
+  # RFC 6720 2.1: G is ignored in a Targeted Hello.
+  def test_g_in_a_targeted_hello_is_ignored
+    lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' })
+    assert_empty lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true, targeted: true), 0).grep(Lsr::Secure)
+  end
+
+  # RFC 5036 2.9.2: the peer's password goes to the sockets before the
+  # Connect; and the key never shows in a log line.
+  def test_a_password_secures_the_session_before_it_connects
+    lsr = Lsr.new(lsr_id: '10.0.0.9', interfaces: { 'e0' => '10.1.0.1' }, gtsm: false,
+                  passwords: { '10.0.0.2' => 'sekrit' })
+    acts = lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: false), 0)
+    sec = acts.grep(Lsr::Secure).first
+    assert_equal ['10.0.0.2', 'sekrit', nil], [sec.address, sec.password, sec.min_ttl]
+    assert_operator acts.index(sec), :<, acts.index { _1.is_a?(Lsr::Connect) }
+    assert_equal :md5, lsr.sessions['10.0.0.2:0'].authentication
+    refute_match(/sekrit/, sec.to_s + sec.inspect)
+  end
+
+  # RFC 5036 2.9.2: an LSR configured for MD5 ignores Hellos from an
+  # LSR it has no password for.
+  def test_a_hello_without_a_password_is_ignored
+    lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, passwords: { '10.0.0.3' => 'x' })
+    acts = lsr.receive_hello('e0', '10.1.0.2', g_hello(gtsm: true), 0)
+    assert_empty lsr.adjacencies
+    assert_empty lsr.sessions
+    assert_equal [['hello_without_password']], acts.map { _1.data[:findings].map { |f| f[/\A\w+/] } }
+  end
+
   def test_the_smaller_hello_hold_time
     lsr = Lsr.new(lsr_id: '10.0.0.1', interfaces: { 'e0' => '10.1.0.1' }, hello_hold_time: 30)
     hello = PDU.new(ldp_id: '10.0.0.2:0', messages: [{ type: :hello, message_id: 0, common_hello: { hold_time: 45 } }])

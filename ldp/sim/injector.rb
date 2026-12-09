@@ -52,10 +52,10 @@ module LDP
     class Injector
       # action => the body keys it takes. Unknown keys are refused by name.
       ACTIONS = {
-        'send' => %w[pdu messages octets transport to ttl],
+        'send' => %w[pdu messages octets transport to ttl hold],
         'fault' => %w[case to],
         'peer' => %w[interface address lsr_id transport_address addresses hello_to hello_interval
-                     hello_hold_time keepalive_time labels behaviour after period fec],
+                     hello_hold_time keepalive_time labels behaviour after period fec passwords gtsm],
         'behave' => %w[name after period fec],
         'labels' => %w[action fec label],
         'stop' => %w[script]
@@ -63,6 +63,8 @@ module LDP
       EVENT_KINDS = %i[peer behave send fault armed labels session received stop].freeze
       # The PDUs received kept for /api/received.
       KEPT = 100
+      # How long a TTL of its own holds on the session, by default.
+      HOLD = 3
 
       attr_reader :clock, :events, :sockets
 
@@ -76,6 +78,8 @@ module LDP
         @events = events || Daemon::Events.new(clock: -> { clock.wall }, kinds: EVENT_KINDS)
         @started = now
         @peer = nil
+        # [time, socket actions], soonest first: a session's TTL put back.
+        @timers = []
         @sockets = Sockets.new(self)
         reset_counts
       end
@@ -115,8 +119,13 @@ module LDP
       end
 
       def update_routes(_routes) = []
-      def next_due = @peer && @peer[:runner].next_due
-      def tick = peer_call { _1.tick(now) }
+      def next_due = [@peer && @peer[:runner].next_due, @timers.first&.first].compact.min
+
+      def tick
+        due = []
+        due.concat(@timers.shift[1]) while @timers.first && @timers.first[0] <= now
+        due + (@peer && @peer[:runner].next_due && @peer[:runner].next_due <= now ? peer_call { _1.tick(now) } : [])
+      end
 
       # The Runner's stop: every session closed with a Shutdown.
       def clear_neighbor(_peer = nil) = @peer ? handle(@peer[:lsr].clear(now)) : []
@@ -174,6 +183,12 @@ module LDP
           options[k.to_sym] = number(b, k, range) if b.key?(k)
         end
         options[:labels] = label_block(b['labels']) if b.key?('labels')
+        options[:passwords] = passwords(b['passwords']) if b.key?('passwords')
+        if b.key?('gtsm')
+          raise Refused, 'gtsm is true or false' unless [true, false].include?(b['gtsm'])
+
+          options[:gtsm] = b['gtsm']
+        end
         lsr = Lsr.new(**options)
         name = b.key?('behaviour') ? script(b['behaviour']) : nil
         runner = name ? Behaviour.new(name, lsr: lsr, **script_options(b)) : lsr
@@ -247,20 +262,20 @@ module LDP
           @sockets.act([Daemon::Io::RawHello.new(peer[:interface], b['to'] && ipv4(b, 'to'), octets, ttl)])
           return sent_one(:send, 'udp', b['to'] || peer[:hello_to], octets, ttl: ttl)
         end
-        raise Refused, 'ttl is for a Hello; a session keeps its own' if b.key?('ttl')
-
         session = connected_session!
+        ttl = b.key?('ttl') ? number(b, 'ttl', 1..255) : nil
+        hold = b.key?('hold') ? number(b, 'hold', 1..60) : HOLD
         if messages
           out = session.send_messages(messages.map { _1.key?(:message_id) ? Message.new(_1) : _1 }, now)
           sends = out.map { Lsr::Send.new(session.peer_id, session.peer_address, _1.pdu) }
-          @sockets.act(sends)
+          @sockets.act(with_ttl(session, ttl, hold, sends))
           count(sends)
           octets = sends.map { _1.pdu.encode }.join
         else
           octets = octets(b, peer, nil)
-          @sockets.act([Daemon::Io::Raw.new(session.peer_address, octets)])
+          @sockets.act(with_ttl(session, ttl, hold, [Daemon::Io::Raw.new(session.peer_address, octets)]))
         end
-        sent_one(:send, 'tcp', session.peer_address, octets)
+        sent_one(:send, 'tcp', session.peer_address, octets, ttl: ttl)
       rescue ArgumentError, KeyError, TypeError => e
         raise Refused, e.message
       end
@@ -303,9 +318,12 @@ module LDP
         end
         session = operational_session!
         octets = Fault.wire(name, peer: peer[:lsr].ldp_id, receiver: session.peer_id)
-        @sockets.act([Daemon::Io::Raw.new(session.peer_address, octets)])
+        ttl = e.dig(:context, :ttl)
+        # gtsm_ttl: on a session where both Hellos set G (RFC 6720 2.3).
+        raise Busy, "#{name} needs GTSM on the session: both Hellos with G" if e.dig(:context, :gtsm) && !session.gtsm
+        @sockets.act(with_ttl(session, ttl, HOLD, [Daemon::Io::Raw.new(session.peer_address, octets)]))
         fault_sent(name, 'tcp', session.peer_address)
-        answer.merge(sent: 1)
+        answer.merge({ sent: 1, ttl: ttl, hold: ttl && HOLD }.compact)
       end
 
       # A Label Mapping, Withdraw or Release on the session, beside what
@@ -329,6 +347,18 @@ module LDP
       end
 
       # ---- what goes out
+
+      # The session's segments go with ttl for hold seconds, the
+      # retransmissions too, then with its own TTL again: 255 with GTSM,
+      # else the kernel's default (-1).
+      def with_ttl(session, ttl, hold, actions)
+        return actions unless ttl
+
+        back = [Daemon::Io::SetTtl.new(session.peer_address, session.gtsm ? Daemon::Protect::TTL : -1)]
+        @timers << [now + hold, back]
+        @timers.sort_by!(&:first)
+        [Daemon::Io::SetTtl.new(session.peer_address, ttl)] + actions
+      end
 
       def peer_call
         return [] unless @peer
@@ -505,6 +535,17 @@ module LDP
         o
       rescue ArgumentError, TypeError
         raise Refused, 'after and period are seconds'
+      end
+
+      def passwords(v)
+        raise Refused, 'passwords is a mapping of LSR ID to key' unless v.is_a?(Hash)
+
+        v.to_h do |id, key|
+          Daemon::Protect.check(key, "passwords #{id}")
+          [ipv4_text(id, 'passwords'), key]
+        rescue ArgumentError => e
+          raise Refused, e.message
+        end
       end
 
       def label_block(v)

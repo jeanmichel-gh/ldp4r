@@ -100,9 +100,43 @@ class Injector_Test < Test::Unit::TestCase
     assert_equal 7, PDU.new(octets).messages.first.common_hello.hold_time
   end
 
-  def test_a_ttl_on_the_session_is_refused
+  # A TTL of its own on the session, for hold seconds, then the
+  # session's own: 255, since both Hellos set G (RFC 6720 2.3).
+  def test_a_ttl_of_its_own_on_the_session
     up
-    assert_raise_message(/ttl is for a Hello/) { @net.act('send', 'octets' => '00', 'transport' => 'tcp', 'ttl' => 1) }
+    a = @net.act('send', 'octets' => '00', 'transport' => 'tcp', 'ttl' => 200, 'hold' => 2)
+    assert_equal 200, a[:ttl]
+    assert_equal [[@net.now, 200]], @net.ttls
+    @net.run_until(@net.now + 3)
+    assert_equal [200, 255], @net.ttls.map(&:last)
+    assert_in_delta 2, @net.ttls[1][0] - @net.ttls[0][0], 0.001
+    assert_raise_message(/ttl: 0 is not an integer in 1..255/) { @net.act('send', 'octets' => '00', 'transport' => 'tcp', 'ttl' => 0) }
+  end
+
+  # gtsm_ttl: a KeepAlive with TTL 254, on a session with GTSM.
+  def test_gtsm_ttl_needs_gtsm_and_sends_with_254
+    up
+    a = @net.act('fault', 'case' => 'gtsm_ttl')
+    assert_equal [:drop, 254, 3], a.values_at(:action, :ttl, :hold)
+    assert_equal [254], @net.ttls.map(&:last)
+    @net.run_until(@net.now + 4)
+    assert_equal [254, 255], @net.ttls.map(&:last)
+
+    @net = SimNet.new
+    @net.start_peer('gtsm' => false)
+    @net.run_until(6)
+    assert @net.operational?
+    assert_raise_message(/needs GTSM/) { @net.act('fault', 'case' => 'gtsm_ttl') }
+  end
+
+  def test_a_peer_with_a_password
+    @net.start_peer('passwords' => { SimNet::TARGET_ID => 'sekrit' }, 'gtsm' => false)
+    @net.run_until(6)
+    assert_equal [[SimNet::TARGET_ID, 'sekrit', nil]], @net.secures.map { [_1.address, _1.password, _1.min_ttl] }
+    assert_raise_message(/a password is 1 to 80 octets/) do
+      SimNet.new.start_peer('passwords' => { SimNet::TARGET_ID => '' })
+    end
+    assert_raise_message(/gtsm is true or false/) { SimNet.new.start_peer('gtsm' => 'yes') }
   end
 
   def test_labels_map_withdraw_release

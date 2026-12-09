@@ -33,7 +33,7 @@ module LDP
         Usage: ldp4r-cli [options] METHOD [JSON | KEY=VALUE...]
 
           ldp4r-cli api.info                       the version, methods and event kinds
-          ldp4r-cli show.neighbors                 every session: state, role, KeepAlive, capabilities, counts
+          ldp4r-cli show.neighbors                 every session: state, role, KeepAlive, capabilities, counts, MD5, GTSM
           ldp4r-cli show.discovery                 every Hello adjacency and its hold time
           ldp4r-cli show.bindings                  every FEC: its labels, and why it has no overlay
           ldp4r-cli show.interfaces                each interface, its timers and adjacencies

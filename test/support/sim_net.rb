@@ -47,7 +47,7 @@ class SimNet
     def drop(*) = nil
   end
 
-  attr_reader :clock, :sim, :target, :ios, :to_target
+  attr_reader :clock, :sim, :target, :ios, :to_target, :ttls, :secures
 
   def initialize(target_options: {})
     @clock = LDP::Runtime::ManualClock.new
@@ -58,6 +58,9 @@ class SimNet
     @to_target = []
     @hellos_to_target = []
     @queue = []
+    # [time, TTL] the injector set on its session, and its Secures.
+    @ttls = []
+    @secures = []
   end
 
   def io = @ios.last
@@ -132,6 +135,8 @@ class SimNet
       @framer = nil
       target_out(@target.closed(SIM_ID, now))
     when LDP::Daemon::Io::Probe then probe(a)
+    when LDP::Daemon::Io::SetTtl then @ttls << [now, a.ttl]
+    when LDP::Lsr::Secure then @secures << a
     end
   end
 

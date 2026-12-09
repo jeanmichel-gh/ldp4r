@@ -160,4 +160,56 @@ class Io_Test < Test::Unit::TestCase
     server&.close
   end
 
+
+  def sec(address, password, min_ttl) = Lsr::Secure.new('p', address, password, min_ttl)
+
+  # RFC 5036 2.9.2: the key is on the socket before its SYN, and on the
+  # listener for the peer's address. A peer without it gets nowhere.
+  def test_md5_on_the_dial_and_on_the_listener
+    peer = TCPServer.new('127.0.0.2', @port)
+    Daemon::Protect.md5(peer, '127.0.0.1', 'sekrit')
+    @io.act([sec('127.0.0.2', 'sekrit', nil), Lsr::Connect.new('p', '127.0.0.2')])
+    assert_equal :connected, take(:connected)[0]
+    peer.close
+
+    @io.act([sec('127.0.0.3', 'sekrit', nil)])
+    keyed = Socket.new(:INET, :STREAM)
+    keyed.bind(Addrinfo.tcp('127.0.0.3', 0))
+    Daemon::Protect.md5(keyed, '127.0.0.1', 'sekrit')
+    keyed.connect(Addrinfo.tcp('127.0.0.1', @port))
+    assert_equal '127.0.0.3', take(:accepted)[1]
+    plain = Socket.new(:INET, :STREAM)
+    plain.bind(Addrinfo.tcp('127.0.0.3', 0))
+    assert_equal :wait_writable, plain.connect_nonblock(Addrinfo.tcp('127.0.0.1', @port), exception: false)
+    refute plain.wait_writable(1.5), 'a SYN without the key is dropped'
+  ensure
+    [peer, keyed, plain].compact.each { _1.close unless _1.closed? }
+  end
+
+  # RFC 6720 2.3: with GTSM, 255 out and a minimum of 255 in, on the
+  # socket dialled and on the one accepted; the listener sends at 255.
+  def test_gtsm_on_the_dial_and_on_the_accept
+    # The peer's SYN-ACK must come at 255 too, or our minimum drops it.
+    peer = Daemon::Protect.gtsm(TCPServer.new('127.0.0.2', @port), nil)
+    @io.act([sec('127.0.0.2', nil, 255), Lsr::Connect.new('p', '127.0.0.2')])
+    _, _, dialled = take(:connected)
+    assert_equal [255, 255], [dialled.getsockopt(:IP, :TTL).int, dialled.getsockopt(:IP, :MINTTL).int]
+    assert_equal 255, @io.instance_variable_get(:@server).getsockopt(:IP, :TTL).int
+    c = Socket.new(:INET, :STREAM)
+    c.bind(Addrinfo.tcp('127.0.0.2', 0))
+    Daemon::Protect.gtsm(c, nil)
+    c.connect(Addrinfo.tcp('127.0.0.1', @port))
+    _, _, accepted = take(:accepted)
+    assert_equal 255, accepted.getsockopt(:IP, :MINTTL).int
+    @io.adopt('127.0.0.2', accepted)
+    # A Secure after the accept reaches the connection held.
+    Daemon::Protect.gtsm(accepted, 0)
+    @io.act([sec('127.0.0.2', nil, 255)])
+    assert_equal 255, accepted.getsockopt(:IP, :MINTTL).int
+    @io.act([Daemon::Io::SetTtl.new('127.0.0.2', 254)])
+    assert_equal 254, accepted.getsockopt(:IP, :TTL).int
+  ensure
+    [peer, c, dialled].compact.each { _1.close unless _1.closed? }
+  end
+
 end

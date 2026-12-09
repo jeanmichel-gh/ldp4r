@@ -58,7 +58,8 @@ An unknown key in a body is refused by name.
 ```
 
 `interface` and `address` are required. `lsr_id` defaults to `address`,
-`transport_address` to `lsr_id`. `hello_to` is where Hellos go:
+`transport_address` to `lsr_id`. `passwords` (LSR ID to TCP MD5 key)
+and `gtsm` (true by default) are the Lsr's, as in ldp4rd's file. `hello_to` is where Hellos go:
 224.0.0.2, or a unicast address. With `behaviour`, the peer runs that
 script from the start; `after`, `period` and `fec` are the script's.
 
@@ -90,7 +91,9 @@ Names are symbols in the codec and strings here: `"type":
 
 `transport` is `udp` or `tcp`, when the default is not wanted. Over
 UDP, `to` is the destination (the peer's `hello_to` by default) and
-`ttl` the TTL (1 by default). On the session, `ttl` is refused.
+`ttl` the TTL (1 by default). On the session, `ttl` is what its
+segments go with for `hold` seconds (3 by default), retransmissions
+too; then its own TTL again, 255 with GTSM.
 
 The answer has the octets sent, as `hex`.
 
@@ -115,6 +118,8 @@ How each entry goes:
   address, which no adjacency names. What comes back is in
   `/api/received`'s `probes`.
 - An entry over UDP goes as a Hello, to `to` or the peer's `hello_to`.
+- `gtsm_ttl` needs GTSM on the session, both Hellos with G, or answers
+  409. Its KeepAlive goes with TTL 254 for 3 s.
 
 ### `POST /api/labels`
 

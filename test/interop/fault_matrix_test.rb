@@ -100,6 +100,8 @@ class FaultMatrix_Test < Test::Unit::TestCase
   # ---- one entry
 
   def measure(e)
+    return without_password(e) if e[:action] == :ignore_message
+
     fresh_peer
     before = state
     seen = sim('/api/received')['notifications'].size
@@ -122,6 +124,16 @@ class FaultMatrix_Test < Test::Unit::TestCase
       diff = before.keys.reject { before[_1] == after[_1] }
       puts "  #{e[:name]} changed #{diff.join(', ')}: #{before.slice(*diff)} -> #{after.slice(*diff)}" unless diff.empty?
       FaultMatrix.outcome(notes: notes.call, operational: operational?, unchanged: diff.empty?)
+    when :drop
+      drops = min_ttl_drops
+      keepalives = received_keepalives
+      # Within the 3 s the TTL holds; after, the retransmission at 255
+      # gets through.
+      sleep 2
+      dropped = min_ttl_drops - drops
+      read = received_keepalives - keepalives
+      (dropped.positive? && read.zero? ? "dropped (TCPMinTTLDrop +#{dropped})" : "taken: #{read} KeepAlive read") +
+        "; #{operational? ? 'session kept' : 'session closed'}"
     when :use_first
       transport = wait_for(5) do
         d = cli('show.discovery').find { _1['peer'] == "#{SIM_LSR}:0" }
@@ -141,8 +153,7 @@ class FaultMatrix_Test < Test::Unit::TestCase
   # route and overlay for it in the kernel.
   def fresh_peer
     sim('/api/stop', {}) if sim('/api/status')['peer']
-    sim('/api/peer', 'interface' => IF, 'address' => SIM_IF, 'lsr_id' => SIM_LSR, 'transport_address' => SIM_TRANSPORT,
-                     'hello_interval' => 5, 'hello_hold_time' => 15)
+    start_sim_peer
     up = wait_for(30) do
       operational? && sim('/api/status').dig('peer', 'sessions')&.any? { _1['state'] == 'operational' }
     end
@@ -152,6 +163,34 @@ class FaultMatrix_Test < Test::Unit::TestCase
     assert overlay, "no overlay for #{FEC}: #{cli('show.bindings')}"
     # The Notifications of the session's setup are past.
     sleep 0.5
+  end
+
+  # RFC 5036 2.9.2: an ldp4rd with a password for another LSR only.
+  # Last in the catalog, so the restart costs no other entry.
+  def without_password(e)
+    sim('/api/stop', {}) if sim('/api/status')['peer']
+    restart_ours('passwords' => { '10.255.0.250' => 'other' })
+    start_sim_peer
+    sim('/api/fault', 'case' => e[:name].to_s)
+    sleep 3
+    adj = cli('show.discovery').any? { _1['peer'] == "#{SIM_LSR}:0" }
+    adj ? "adjacency made; #{operational? ? 'session up' : 'no session'}" : 'ignored: no adjacency, no session'
+  end
+
+  def min_ttl_drops
+    out, = Open3.capture2('ip', 'netns', 'exec', @ours, 'cat', '/proc/net/netstat')
+    heads, values = out.lines.select { _1.start_with?('TcpExt:') }.map(&:split)
+    values[heads.index('TCPMinTTLDrop')].to_i
+  end
+
+  def received_keepalives
+    n = cli('show.neighbors').find { _1['peer_id'] == "#{SIM_LSR}:0" }
+    n.dig('received', 'keepalive').to_i
+  end
+
+  def start_sim_peer
+    sim('/api/peer', 'interface' => IF, 'address' => SIM_IF, 'lsr_id' => SIM_LSR, 'transport_address' => SIM_TRANSPORT,
+                     'hello_interval' => 5, 'hello_hold_time' => 15)
   end
 
   def operational?
@@ -180,21 +219,32 @@ class FaultMatrix_Test < Test::Unit::TestCase
                  "sysctl -qw net.mpls.conf.#{IF}.input=1; ip route add #{FEC} via #{SIM_IF} proto ospf metric 20"
     ns_sh @sim_ns, "ip link set lo up; ip link set #{IF} up; ip addr add #{SIM_IF}/24 dev #{IF}; " \
                    "ip addr add #{SIM_TRANSPORT}/24 dev #{IF}"
-    file = File.join(@dir, 'ldp4rd.yml')
-    File.write(file, JSON.generate('lsr_id' => OUR_LSR, 'transport_address' => OURS, 'interfaces' => { IF => OURS },
-                                   'addresses' => [OUR_LSR], 'socket' => SOCKET))
     @ours_log = File.join(@dir, 'ldp4rd.log')
     @sim_log = File.join(@dir, 'ldp4r-sim.log')
-    @pids = [spawn('ip', 'netns', 'exec', @ours, RbConfig.ruby, File.join(EXE, 'ldp4rd'), '-f', file, '--log', @ours_log,
-                   err: @ours_log),
-             spawn('ip', 'netns', 'exec', @sim_ns, RbConfig.ruby, File.join(EXE, 'ldp4r-sim'), '--api', API,
-                   '--log', @sim_log, err: @sim_log)]
+    @sim_pid = spawn('ip', 'netns', 'exec', @sim_ns, RbConfig.ruby, File.join(EXE, 'ldp4r-sim'), '--api', API,
+                     '--log', @sim_log, err: @sim_log)
+    start_ours
     assert wait_for(30) { (sim('/api/status') rescue nil) && (cli('show.neighbors') rescue nil) },
            "did not start:\n#{File.read(@ours_log)}\n#{File.read(@sim_log)}"
   end
 
+  def start_ours(extra = {})
+    file = File.join(@dir, 'ldp4rd.yml')
+    File.write(file, JSON.generate({ 'lsr_id' => OUR_LSR, 'transport_address' => OURS, 'interfaces' => { IF => OURS },
+                                     'addresses' => [OUR_LSR], 'socket' => SOCKET }.merge(extra)))
+    @ours_pid = spawn('ip', 'netns', 'exec', @ours, RbConfig.ruby, File.join(EXE, 'ldp4rd'), '-f', file, '--log', @ours_log,
+                      err: @ours_log)
+  end
+
+  def restart_ours(extra)
+    Process.kill('TERM', @ours_pid)
+    Process.wait(@ours_pid)
+    start_ours(extra)
+    assert wait_for(30) { (cli('show.neighbors') rescue nil) }, "ldp4rd did not start again:\n#{File.read(@ours_log)}"
+  end
+
   def stop_lab
-    Array(@pids).each do |pid|
+    [@ours_pid, @sim_pid].compact.each do |pid|
       Process.kill('TERM', pid) rescue nil
       Process.wait(pid) rescue nil
     end

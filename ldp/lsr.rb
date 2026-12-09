@@ -67,6 +67,18 @@ module LDP
       def to_s = "close #{peer || address}: #{reason}"
     end
 
+    # How the TCP connection with the peer at address is protected, for
+    # the sockets to set before any segment: password, the TCP MD5 key
+    # (RFC 5036 2.9.2, RFC 2385), or nil; min_ttl, 255 when GTSM is
+    # enforced (RFC 6720 2.3, RFC 5082 3), or nil. Sent when a session
+    # is made and whenever either changes, ahead of its Connect.
+    Secure = Struct.new(:peer, :address, :password, :min_ttl) do
+      def to_s = "secure #{peer} at #{address}: #{password ? 'md5' : 'no md5'}, #{min_ttl ? "min TTL #{min_ttl}" : 'no GTSM'}"
+
+      # Never the key itself, in a log or an event.
+      def inspect = "#<Secure #{self}>"
+    end
+
     # Something to log or tell a subscriber.
     Event = Struct.new(:kind, :data) do
       def to_s = "#{kind} #{data}"
@@ -118,9 +130,15 @@ module LDP
     # fecs                :host, only /32 prefixes, or :all
     # igp_protocols       the routes that may get an overlay
     # policy              the receive policy
+    # gtsm                set G in Link Hellos, and enforce GTSM with a
+    #                     peer that sets it too (RFC 6720 2.2: on unless
+    #                     configured otherwise)
+    # passwords           LSR ID => its TCP MD5 key. With any, Hellos
+    #                     from an LSR without one are ignored (RFC 5036
+    #                     2.9.2)
     def initialize(lsr_id:, transport_address: lsr_id, interfaces: {}, addresses: [], hello_interval: 5,
                    hello_hold_time: 15, keepalive_time: 180, control: :independent, labels: 24_000..31_999,
-                   fecs: :host, igp_protocols: IGP_PROTOCOLS, policy: :rfc)
+                   fecs: :host, igp_protocols: IGP_PROTOCOLS, policy: :rfc, gtsm: true, passwords: {})
       raise ArgumentError, "control is :independent or :ordered, not #{control.inspect}" unless %i[independent ordered].include?(control)
       raise ArgumentError, "fecs is :host or :all, not #{fecs.inspect}" unless %i[host all].include?(fecs)
 
@@ -139,6 +157,8 @@ module LDP
       @fec_filter = fecs
       @igp_protocols = igp_protocols
       @policy = policy
+      @gtsm = gtsm
+      @passwords = passwords.transform_keys(&:to_s).freeze
       @hello_at = nil
       @adjacencies = {}
       @sessions = {}
@@ -162,7 +182,7 @@ module LDP
     # A Hello from the UDP socket of interface. ttl is the received TTL.
     def receive_hello(interface, source, octets, now, ttl: nil)
       pdu = PDU.new(octets)
-      found = Validation.check(pdu, transport: :udp, ttl: ttl)
+      found = Validation.check(pdu, transport: :udp, ttl: ttl, no_password: no_password?(pdu.ldp_id))
       out = found.empty? ? [] : [Event.new(:finding, { from: source, interface: interface, findings: found.map(&:to_s) })]
       return out unless found.all? { %i[record use_first ignore_tlv].include?(_1.action) }
 
@@ -177,9 +197,10 @@ module LDP
       address = hello.transport_address&.address || source
       key = [interface, peer]
       fresh = !@adjacencies.key?(key)
+      # RFC 6720 2.1: G means something in a Link Hello only.
       @adjacencies[key] = { interface: interface, peer: peer, source: source, transport_address: address,
                             hold_time: hold, expires_at: hold == INFINITE ? nil : now + hold,
-                            gtsm: hello.common_hello.gtsm? }
+                            gtsm: hello.common_hello.gtsm? && !hello.common_hello.targeted? }
       out << Event.new(:adjacency_up, { interface: interface, peer: peer, source: source, hold_time: hold }) if fresh
       session = @sessions[peer]
       if session.nil?
@@ -191,6 +212,7 @@ module LDP
                                                 policy: @policy)
         out << Event.new(:session_created, { peer: peer, role: session.role, address: address })
       end
+      out.concat(secure(session))
       out.concat(run(session, session.start(now), now))
     end
 
@@ -294,9 +316,35 @@ module LDP
       @hello_at = now + @hello_interval
       @interfaces.keys.map do |name|
         SendHello.new(name, PDU.new(ldp_id: @ldp_id, messages: [{ type: :hello, message_id: 0,
-                                                                  common_hello: { hold_time: @hello_hold_time },
+                                                                  common_hello: { hold_time: @hello_hold_time,
+                                                                                  gtsm: @gtsm },
                                                                   transport_address: @transport_address }]))
       end
+    end
+
+    # RFC 5036 2.9.2: with MD5 configured, Hellos from an LSR without a
+    # password are ignored.
+    def no_password?(ldp_id)
+      !@passwords.empty? && !@passwords.key?(ldp_id.to_s.split(':').first)
+    end
+
+    # The session's protection, from its peer's password and its Hellos:
+    # GTSM when we set G and every Link Hello adjacency of the peer did
+    # (RFC 6720 2.3). A Secure when it changes, before anything else of
+    # the session goes to the sockets.
+    def secure(session)
+      password = @passwords[session.peer_id.split(':').first]
+      adj = @adjacencies.values.select { _1[:peer] == session.peer_id }
+      gtsm = @gtsm && !adj.empty? && adj.all? { _1[:gtsm] }
+      auth = password ? :md5 : nil
+      first = session.gtsm.nil?
+      changed = session.gtsm != gtsm || session.authentication != auth
+      session.gtsm = gtsm
+      session.authentication = auth
+      # A session with neither has nothing for the sockets to set.
+      return [] unless changed && !(first && !gtsm && !auth)
+
+      [Secure.new(session.peer_id, session.peer_address, password, gtsm ? 255 : nil)]
     end
 
     # 2.5.5: when the last Hello adjacency of a session goes, the session

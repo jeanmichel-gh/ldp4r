@@ -38,8 +38,7 @@ class Faults_Test < Test::Unit::TestCase
     advertisement_mode: 'ldp4rd accepts the mode the 3.5.3 rule picks, always; it never sends this',
     max_pdu_length: 'ldp4rd accepts every Max PDU Length; it never sends this',
     end_of_lib_unasked: 'ldp4rd always announces Unrecognized Notification',
-    gtsm_ttl: 'GTSM is step 6',
-    hello_without_password: 'MD5 is step 6'
+    gtsm_ttl: 'the kernel drops it, by IP_MINTTL: the fault matrix runs it against ldp4rd'
   }.freeze
 
   def lsr
@@ -99,7 +98,9 @@ class Faults_Test < Test::Unit::TestCase
       name = e[:name]
       octets = Fault.wire(name, peer: PEER, receiver: "#{US}:0")
       if e[:transport] == :udp
-        l = lsr
+        # hello_without_password: a receiver with MD5 for another LSR.
+        l = e.dig(:context, :no_password) ? Lsr.new(lsr_id: US, interfaces: { 'e0' => '10.1.0.1' },
+                                                   passwords: { '10.0.0.250' => 'x' }) : lsr
         acts = l.receive_hello('e0', PEER_ADDRESS, octets, 0)
         check_udp(e, l, acts)
         next
@@ -147,6 +148,12 @@ class Faults_Test < Test::Unit::TestCase
       # RFC 7552 6.1: the first of the Hello's family.
       assert_equal '10.0.0.2', l.adjacencies[['e0', PEER]][:transport_address], e[:name]
       assert_include acts.select { _1.is_a?(Lsr::Event) }.map(&:kind), :finding
+    when :ignore_message
+      # RFC 5036 2.9.2: ignored, so no adjacency and no session.
+      assert_empty l.adjacencies, e[:name]
+      assert_empty l.sessions, e[:name]
+      found = acts.select { _1.is_a?(Lsr::Event) && _1.kind == :finding }.flat_map { _1.data[:findings] }
+      assert(found.any? { _1.start_with?("#{e[:name]}:") }, e[:name].to_s)
     else
       flunk "#{e[:name]}: no check for #{e[:action]}"
     end

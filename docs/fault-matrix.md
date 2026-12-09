@@ -23,6 +23,12 @@ ldp4rd has a binding, a label route and an overlay in its kernel. Then:
   adjacency names. Its cell says whether ldp4rd closed that
   connection, and kept the session with the adjacent peer.
 - An entry over UDP goes as a Hello.
+- `gtsm_ttl` goes on a session with GTSM, both Hellos with G, sent with
+  TTL 254 for 3 s. Its cell counts `TCPMinTTLDrop` in ldp4rd's
+  namespace, and the KeepAlives ldp4rd read, over 2 s.
+- `hello_without_password` goes to an ldp4rd started again with a
+  password for another LSR only. Its cell says whether ldp4rd made an
+  adjacency with ldp4r-sim (`show.discovery`).
 
 A cell says which Notifications ldp4rd sent, read by ldp4r-sim, and
 whether ldp4rd kept the session (`ldp4r-cli show.neighbors`). For an
@@ -59,8 +65,8 @@ RFC does not say what a receiver does: the matrix records it.
 | `unsupported_family` | an Address message for IPv6, to an IPv4 receiver | notify, unsupported_address_family (5036 3.4.1.1, 3.5.5.1) | unsupported_address_family; session kept; state unchanged | deferred: step 9 |
 | `two_transport_addresses` | a Hello with two IPv4 Transport Address TLVs | use the first (7552 6.1) | no Notification; session kept; uses 10.0.0.2 | deferred: step 9 |
 | `end_of_lib_unasked` | End-of-LIB to a receiver that did not announce Unrecognized Notification | record (5919 4) | not run: ldp4rd always announces Unrecognized Notification | deferred: step 9 |
-| `gtsm_ttl` | a KeepAlive with TTL 254 on a session where both Hellos set G | drop (6720 2.3) | not run: GTSM is step 6 | deferred: step 9 |
-| `hello_without_password` | a Hello from an LSR with no MD5 password, to a receiver using MD5 | ignore the message (5036 2.9.2) | not run: MD5 is step 6 | deferred: step 9 |
+| `gtsm_ttl` | a KeepAlive with TTL 254 on a session where both Hellos set G | drop (6720 2.3) | dropped (TCPMinTTLDrop +5); session kept | deferred: step 9 |
+| `hello_without_password` | a Hello from an LSR with no MD5 password, to a receiver using MD5 | ignore the message (5036 2.9.2) | ignored: no adjacency, no session | deferred: step 9 |
 
 FRR's column is deferred to the design's step 9: FRR's behaviour comes
 after the required gate (routescope `docs/design/protocol-conventions.md`,
