@@ -74,6 +74,11 @@ module LDP
         'clear.neighbor' => ->(a, p) { a.clear(p) }
       }.freeze
       STREAM_METHODS = %w[events.subscribe events.unsubscribe].freeze
+      # The methods that change ldp4rd's state. The socket is abstract,
+      # so no file permission keeps another user in the namespace out:
+      # these are for allowed_uids only, by the connecting process's
+      # credentials (SO_PEERCRED, unix(7)).
+      PRIVILEGED = %w[clear.neighbor].freeze
 
       class InUse < StandardError; end
 
@@ -85,8 +90,11 @@ module LDP
       # The Runner, which ldp4rd sets once the socket is bound.
       attr_accessor :runner
 
-      # path: the socket, "\0name" for an abstract one.
-      def initialize(runner, path:, logger: nil, keepalive: KEEPALIVE)
+      # path: the socket, "\0name" for an abstract one. allowed_uids: who
+      # may call PRIVILEGED methods, root and ldp4rd's own user unless
+      # told.
+      def initialize(runner, path:, logger: nil, keepalive: KEEPALIVE, allowed_uids: [0, Process.uid])
+        @allowed = allowed_uids.uniq
         @runner = runner
         @path = path
         @logger = logger
@@ -120,11 +128,17 @@ module LDP
         self
       end
 
-      def handle(req)
+      # peer_uid: the connecting process's user, or :internal for a call
+      # from inside ldp4rd.
+      def handle(req, peer_uid: :internal)
         id = req['id']
         name = req['method'].to_s
         fn = METHODS[name] || (STREAM_METHODS.include?(name) && :stream)
         return { id: id, error: "unknown method #{name.inspect}; this ldp4rd answers #{Api.names.join(', ')}" } unless fn
+        if PRIVILEGED.include?(name) && peer_uid != :internal && !@allowed.include?(peer_uid)
+          return { id: id, error: "#{name} changes ldp4rd's state: it is for uid #{@allowed.join(' or ')}, " \
+                                  "not #{peer_uid.inspect}" }
+        end
 
         params = req['params'].is_a?(Hash) ? req['params'] : {}
         return { id: id, error: 'events.subscribe is a stream: send it on the socket' } if name == 'events.subscribe'
@@ -190,6 +204,12 @@ module LDP
       end
 
       def serve(sock)
+        # Unknown credentials are no one's: nil is never allowed.
+        uid = begin
+          sock.getpeereid.first
+        rescue SystemCallError, NotImplementedError
+          nil
+        end
         while sock.wait_readable(IDLE)
           req = read_request(sock)
           next if req == :skip
@@ -198,7 +218,7 @@ module LDP
           if req['method'] == 'events.subscribe'
             stream(sock, req) or break
           else
-            write(sock, handle(req))
+            write(sock, handle(req, peer_uid: uid))
           end
         end
       rescue IOError, SystemCallError

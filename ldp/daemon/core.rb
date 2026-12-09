@@ -146,7 +146,9 @@ module LDP
       end
 
       # show.configuration
-      def configuration = @config.to_hash
+      # The file, its keys redacted: the API answers anyone in the
+      # namespace.
+      def configuration = @config.shown
 
       private
 

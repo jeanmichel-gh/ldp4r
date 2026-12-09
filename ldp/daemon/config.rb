@@ -137,6 +137,12 @@ module LDP
                      "needs at least #{@labels.last + 1}"
       end
 
+      # The file as shown on the API: each password said to be there, never
+      # what it is.
+      def shown
+        to_hash.merge(passwords: @passwords.transform_values { 'redacted' })
+      end
+
       def to_hash
         { socket: @socket, lsr_id: @lsr_id, transport_address: @transport_address, interfaces: @interfaces,
           addresses: @addresses, hello_interval: @hello_interval, hello_hold_time: @hello_hold_time,

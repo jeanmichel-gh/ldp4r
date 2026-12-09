@@ -145,4 +145,14 @@ stream, one line per event, in bgp4rd's shape. The kinds are
 `adjacency`, `session`, `label`, `finding`, `forwarding`, `config` and
 `overflow`.
 
+The socket is abstract, so no file permission keeps another user in
+the network namespace from connecting. So:
+
+- `show.configuration` gives each MD5 password as `redacted`. The keys
+  never leave ldp4rd.
+- A method that changes ldp4rd's state, `clear.neighbor` today, answers
+  only root or ldp4rd's own user, read from the connecting process's
+  credentials (SO_PEERCRED). Any other user gets an error, and the reads
+  stay open to it.
+
 `config.*`, a candidate and a commit as bgp4rd's, is not built yet.

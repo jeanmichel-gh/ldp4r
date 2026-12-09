@@ -67,7 +67,7 @@ class Api_Test < Test::Unit::TestCase
   end
 
   def call(method, params = {})
-    JSON.parse(JSON.generate(@api.handle('id' => 1, 'method' => method, 'params' => params)))
+    JSON.parse(JSON.generate(@api.handle({ 'id' => 1, 'method' => method, 'params' => params })))
   end
 
   # routescope docs/design/api-contract.md: the version, methods and
@@ -127,6 +127,48 @@ class Api_Test < Test::Unit::TestCase
       first.stop
       refute File.exist?(path), 'its own goes when it stops'
     end
+  end
+
+
+  # The keys never leave ldp4rd: show.configuration says which LSRs have
+  # one, not what it is.
+  def test_show_configuration_hides_the_passwords
+    config = Daemon::Config.new('lsr_id' => '10.0.0.9', 'interfaces' => {}, 'passwords' => { '10.0.0.2' => 'sekrit-key' })
+    core = Daemon::Core.new(config: config, netlink: FakeNetlink.new, clock: Runtime::ManualClock.new)
+    api = Daemon::Api.new(Daemon::Runner.new(core: core, io: Io.new), path: "\0ldp4rd-unit-keys")
+    shown = JSON.generate(api.handle({ 'id' => 1, 'method' => 'show.configuration' }))
+    assert_not_include shown, 'sekrit-key'
+    assert_equal({ '10.0.0.2' => 'redacted' }, JSON.parse(shown).dig('result', 'passwords'))
+  end
+
+  # A method that changes state is for root or ldp4rd's own user, by the
+  # connecting process's credentials: an abstract socket has no file
+  # permissions to keep anyone else in the namespace out.
+  def test_clear_neighbor_needs_an_allowed_user
+    other = Process.uid + 1
+    r = @api.handle({ 'id' => 1, 'method' => 'clear.neighbor', 'params' => { 'peer' => PEER } }, peer_uid: other)
+    allowed = [0, Process.uid].uniq.join(' or ')
+    assert_equal "clear.neighbor changes ldp4rd's state: it is for uid #{allowed}, not #{other}", r[:error]
+    assert_empty @io.acted
+    assert_equal({ cleared: [PEER] },
+                 @api.handle({ 'id' => 2, 'method' => 'clear.neighbor', 'params' => { 'peer' => PEER } },
+                             peer_uid: Process.uid)[:result])
+    assert @api.handle({ 'id' => 3, 'method' => 'show.labels' }, peer_uid: other).key?(:result), 'reads are for anyone'
+  end
+
+  # Over the socket, by SO_PEERCRED: this process's uid not allowed, the
+  # clear is refused; a read is answered.
+  def test_the_socket_checks_the_peers_credentials
+    omit('runs as root: no other uid to be') if Process.uid.zero?
+    path = "\0ldp4rd-unit-cred-#{Process.pid}"
+    api = Daemon::Api.new(@runner, path: path, allowed_uids: [0]).start
+    c = UNIXSocket.new(path)
+    c.puts JSON.generate('id' => 1, 'method' => 'clear.neighbor', 'params' => { 'peer' => PEER })
+    assert_match(/changes ldp4rd's state/, JSON.parse(c.gets)['error'])
+    assert_empty @io.acted
+  ensure
+    c&.close
+    api&.stop
   end
 
 end
