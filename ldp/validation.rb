@@ -141,7 +141,12 @@ module LDP
               no_password: false, local_mode: :downstream_unsolicited, acceptable_modes: nil,
               min_pdu_length: nil)
       if pdu.is_a?(String)
-        return [finding(:bad_pdu_length, "#{pdu.bytesize} octets, fewer than the LDP header's 10")] if pdu.bytesize < PDU::HEADER
+        if pdu.bytesize < PDU::HEADER
+          f = finding(:bad_pdu_length, "#{pdu.bytesize} octets, fewer than the LDP header's 10")
+          # 3.5.1.2.1: discovery's malformed PDUs are silently discarded.
+          f.action = :discard if transport == :udp
+          return [f]
+        end
 
         pdu = PDU.new(pdu)
       end
@@ -168,6 +173,16 @@ module LDP
 
     # The strongest action for a PDU under a policy, or :accept. The
     # keywords are check's.
+    # The out_of_state finding for one message in a session state, or
+    # none. A session checks each message in the state it is in when the
+    # message comes, which can change within a PDU: an Initialization
+    # and a KeepAlive often share one.
+    def check_message_state(m, state)
+      out = []
+      check_state(m, state, ->(name, why, message = nil, action: nil) { out << finding(name, why, action: action, message: message) })
+      out
+    end
+
     def decide(pdu, policy: :rfc, **context)
       raise ArgumentError, "unknown receive policy #{policy.inspect}, one of #{POLICIES.join(', ')}" unless POLICIES.include?(policy)
 
@@ -178,7 +193,7 @@ module LDP
     def check_header(pdu, version, max, peer, add)
       add.(:bad_version, "version #{pdu.version}, not #{version}") if pdu.version != version
       came = pdu.encode.bytesize - 4
-      if pdu.length < 14 then add.(:bad_pdu_length, "PDU Length #{pdu.length}, under 14")
+      if pdu.length < PDU::MIN_LENGTH then add.(:bad_pdu_length, "PDU Length #{pdu.length}, under #{PDU::MIN_LENGTH}")
       elsif pdu.length > max then add.(:bad_pdu_length, "PDU Length #{pdu.length}, over the maximum #{max}")
       elsif pdu.length > came then add.(:bad_pdu_length, "PDU Length #{pdu.length}, and #{came} octets came")
       elsif pdu.length < came then add.(:bad_pdu_length, "PDU Length #{pdu.length}, and #{came} octets came after it")
@@ -187,14 +202,16 @@ module LDP
       add.(:bad_message_length, "#{pdu.cut.bytesize} octets at the PDU's end are not a whole message") unless pdu.cut.empty?
     end
 
+    # 3.5.1.2.1: the Message Length is checked first, whatever the type:
+    # an unknown message that runs past its PDU is fatal, even with U set.
     def check_message(m, add, families)
+      came = m.encode.bytesize - 4
+      add.(:bad_message_length, "Message Length #{m.length}, and #{came} octets came", m) if m.length != came
       if m.is_a?(Message::Unknown)
         add.(:unknown_message, format('message type 0x%04x, U %s', m.type, m.u? ? 'set' : 'clear'), m,
              action: m.u? ? :ignore_message : nil)
         return
       end
-      came = m.encode.bytesize - 4
-      add.(:bad_message_length, "Message Length #{m.length}, and #{came} octets came", m) if m.length != came
       add.(:bad_tlv_length, "#{m.trailer.bytesize} octets after the last TLV are not a TLV", m) unless m.trailer.empty?
       m.tlvs.each { check_tlv(m, _1, add, families) }
       missing = m.class.mandatory.each_with_index.reject { |(_, klass), i| m.tlvs[i].instance_of?(klass) }
@@ -203,13 +220,17 @@ module LDP
       add.(:missing_parameter, "no #{missing.map { _1[0][1].title }.join(', ')} TLV where #{m.class.title} needs it", m)
     end
 
+    # 3.5.1.2.2: the TLV Length is checked first, whatever the type: an
+    # unknown TLV that runs past its message is fatal, even with U set.
     def check_tlv(m, tlv, add, families)
+      if tlv.length != tlv.value.bytesize
+        add.(:bad_tlv_length, "#{tlv.class.title} TLV Length #{tlv.length}, and #{tlv.value.bytesize} octets came", m)
+      end
       if tlv.is_a?(TLV::Unknown)
         add.(:unknown_tlv, format('TLV type 0x%04x, U %s', tlv.type, tlv.u? ? 'set' : 'clear'), m,
              action: tlv.u? ? :ignore_tlv : nil)
         return
       end
-      add.(:bad_tlv_length, "#{tlv.class.title} TLV Length #{tlv.length}, and #{tlv.value.bytesize} octets came", m) if tlv.length != tlv.value.bytesize
       if tlv.malformed?
         if tlv.is_a?(TLV::AddressList) && tlv.raw_family && !families.include?(tlv.raw_family)
           add.(:unsupported_family, "Address List family #{tlv.raw_family}", m)
@@ -233,7 +254,13 @@ module LDP
           else add.(:unknown_fec, format('FEC element type 0x%02x', e.type), m)
           end
         when FEC::Prefix
-          add.(:unsupported_family, "Prefix FEC family #{e.family}", m) unless families.include?(e.family)
+          if !families.include?(e.family)
+            add.(:unsupported_family, "Prefix FEC family #{e.family}", m)
+          elsif e.prefix_length > Codec::FAMILIES[e.family] * 8
+            # 3.4.1: PreLen is the address prefix's length in bits; it
+            # cannot be longer than the family's address.
+            add.(:malformed_tlv, "Prefix FEC length #{e.prefix_length}, over the family's #{Codec::FAMILIES[e.family] * 8} bits", m)
+          end
         when FEC::TypedWildcard
           add.(:unsupported_family, "Typed Wildcard family #{e.family}", m) if e.family && !families.include?(e.family)
         end

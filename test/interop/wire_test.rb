@@ -58,7 +58,10 @@ class Wire_Test < Test::Unit::TestCase
   private
 
   def run_case(name, ours:, role:)
-    lab = Lab.new(name).start(ours: ours, routes: [LOOPBACK])
+    Lab.open(name, ours: ours, routes: [LOOPBACK]) { exercise(_1, name, ours: ours, role: role) }
+  end
+
+  def exercise(lab, name, ours:, role:)
     puts "\n#{name}: FRR #{lab.frr_version}"
     config = { iface: Lab::IF, local: ours, lsr: OUR_LSR, mappings: MAPPINGS }
     stdin, stdout, stderr, thread = Open3.popen3(*lab.ours_cmd(RbConfig.ruby, '-I', Lab::ROOT, File.join(__dir__, 'peer.rb'),
@@ -144,7 +147,6 @@ class Wire_Test < Test::Unit::TestCase
     stdin&.close
     Process.kill('TERM', thread.pid) rescue nil if thread&.alive?
     reader&.kill
-    lab&.stop
   end
 
   # A count from FRR's array of one-key objects: [{ "keepalive": 1 }, ...].

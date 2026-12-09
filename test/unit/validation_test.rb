@@ -22,6 +22,7 @@
 
 require 'test/unit'
 require 'ldp/validation'
+require 'ldp/framer'
 require_relative '../support/pcap'
 
 # One test per rule, named test_ and the rule's name, and a test that
@@ -76,6 +77,14 @@ class Validation_Test < Test::Unit::TestCase
     assert_equal [:bad_pdu_length], names("\x00\x01".b)
   end
 
+  # RFC 5036 3.5.1.2.1: discovery's malformed PDUs are silently
+  # discarded, those too short for a header among them.
+  def test_bad_pdu_length_of_a_short_datagram_is_discarded
+    assert_equal [:discard], Validation.check("\x00\x01\x00".b, transport: :udp).map(&:action)
+    assert_equal :discard, Validation.decide("\x00\x01\x00".b, transport: :udp)
+    assert_equal :close, Validation.decide("\x00\x01\x00".b)
+  end
+
   def test_bad_ldp_identifier
     assert_equal [:bad_ldp_identifier], names(pdu(mapping), peer: '10.0.0.3:0')
     assert_empty names(pdu(mapping), peer: ID)
@@ -89,6 +98,26 @@ class Validation_Test < Test::Unit::TestCase
     assert_include names(pdu(m)), :bad_message_length
   end
 
+  # RFC 5036 3.5.1.2.1: the length is checked whatever the type. An
+  # unknown message with U set that runs past its PDU is fatal, not
+  # ignored.
+  def test_bad_message_length_of_an_unknown_message
+    w = ['0001000e0a0000010000' '8f010020' '00000001'].pack('H*')
+    f = Validation.check(w)
+    assert_include f.map(&:name), :bad_message_length
+    assert_equal :close, Validation.decide(w)
+  end
+
+  # RFC 5036 3.5.1.2.2: an unknown TLV with U set that runs past its
+  # message is fatal, not dropped.
+  def test_bad_tlv_length_of_an_unknown_tlv
+    m = '0300000c' '00000002' '8f990010' 'aabbccdd'
+    w = [format('0001%04x0a0000010000', 6 + (m.size / 2)) + m].pack('H*')
+    assert_equal 0, PDU.new(w).messages.first.trailer.bytesize
+    assert_include names(PDU.new(w)), :bad_tlv_length
+    assert_equal :close, Validation.decide(w)
+  end
+
   def test_bad_tlv_length
     assert_equal [:bad_tlv_length], names(pdu(mapping.merge(label: { label: 16, length: 5 })))
     assert_equal [:bad_tlv_length], names(pdu({ type: :keepalive, message_id: 1, trailer: "\x01".b }))
@@ -100,6 +129,16 @@ class Validation_Test < Test::Unit::TestCase
     assert_equal 6, f.message_id
     assert_equal 0x400, f.message_type
     assert_equal [:malformed_tlv], names(pdu(mapping([{ type: 2, value: "\x00\x01\x20".b }])))
+  end
+
+  # RFC 5036 3.4.1: a prefix longer than its family's address. The
+  # octets are kept for the round trip; the receive check finds it.
+  def test_malformed_tlv_for_a_prefix_too_long_for_its_family
+    wide = pdu(mapping([{ type: :prefix, family: 1, prefix_length: 33, octets: "\x0a\x00\x00\x01\x80".b }]))
+    assert_equal wide.encode, PDU.new(wide.encode).encode
+    assert_equal [:malformed_tlv], names(wide)
+    assert_equal :close, Validation.decide(wide)
+    assert_empty names(pdu(mapping([{ prefix: '10.0.0.0/32' }])))
   end
 
   def test_unknown_tlv
@@ -158,6 +197,14 @@ class Validation_Test < Test::Unit::TestCase
     assert_empty names(pdu(init), state: :initialized)
     assert_empty names(pdu({ type: :notification, status: { code: :shutdown } }), state: :opensent)
     assert_equal :shutdown, Validation.check(pdu(mapping), state: :initialized).first.status
+  end
+
+  def test_out_of_state_for_one_message
+    ka = Message.new(type: :keepalive, message_id: 7)
+    f = Validation.check_message_state(ka, :opensent)
+    assert_equal [:out_of_state], f.map(&:name)
+    assert_equal 7, f.first.message_id
+    assert_empty Validation.check_message_state(ka, :openrec)
   end
 
   def test_pvlim_without_loop_detection

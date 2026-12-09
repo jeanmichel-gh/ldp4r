@@ -39,6 +39,7 @@ require 'json'
 require 'socket'
 require 'ipaddr'
 require 'ldp4r'
+require_relative '../support/handshake'
 
 $stdout.sync = true
 CONFIG = JSON.parse(ARGV.fetch(0))
@@ -124,13 +125,11 @@ end
 init = pdu(type: :initialization, message_id: next_id, common_session: { keepalive_time: 180, receiver_ldp_id: peer },
            optional: CAPABILITIES.map { { type: _1 } })
 framer = LDP::Framer.new
-state = :initialized
 # 2.5.3 and 2.5.4: the active side sends its Initialization first; the
 # passive side answers one with its own and a KeepAlive.
-if active
-  send_pdu.(init)
-  state = :opensent
-end
+handshake = Handshake.new(active: active)
+outgoing = ->(name) { name == :initialization ? init : pdu(type: :keepalive, message_id: next_id) }
+handshake.start.each { send_pdu.(outgoing.(_1)) }
 inbox = Queue.new
 Thread.new do
   loop do
@@ -166,25 +165,13 @@ loop do
   when LDP::Validation::Finding
     say(event: 'finding', finding: item.to_s)
   else
-    got = received(:tcp, item.encode, peer: peer, sent_capabilities: CAPABILITIES,
-                                      state: state == :operational ? nil : state)
-    names = got.messages.map(&:name)
-    case state
-    when :initialized
-      if names.include?(:initialization)
-        send_pdu.(init)
-        send_pdu.(pdu(type: :keepalive, message_id: next_id))
-        state = :openrec
-      end
-    when :opensent
-      if names.include?(:initialization)
-        send_pdu.(pdu(type: :keepalive, message_id: next_id))
-        state = :openrec
-      end
-    when :openrec
-      state = :operational if names.include?(:keepalive)
-    end
-    if state == :operational && !@announced
+    # The state is checked per message, in the handshake, since an
+    # Initialization and a KeepAlive often share a PDU (RFC 5036 3.1).
+    got = received(:tcp, item.encode, peer: peer, sent_capabilities: CAPABILITIES)
+    sends, late = handshake.receive(got)
+    sends.each { send_pdu.(outgoing.(_1)) }
+    late.each { say(event: 'finding', finding: _1.to_s) }
+    if handshake.operational? && !@announced
       @announced = true
       say(event: 'state', state: 'operational')
       # 3.5.5.1: our addresses before any Label Mapping; then the
@@ -197,7 +184,7 @@ loop do
                       fec: [{ typed_wildcard: :prefix, family: 1 }] }))
     end
   end
-  if state == :operational && Time.now > keepalive_at
+  if handshake.operational? && Time.now > keepalive_at
     send_pdu.(pdu(type: :keepalive, message_id: next_id))
     keepalive_at = Time.now + 5
   end

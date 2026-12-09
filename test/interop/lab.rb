@@ -80,6 +80,16 @@ class Lab
 
   attr_reader :name, :dir, :ours_ns
 
+  # A lab started, given to the block, and stopped whatever happens: a
+  # start that fails halfway leaves namespaces and FRR to clean up too.
+  def self.open(name, **opts)
+    lab = new(name)
+    lab.start(**opts)
+    yield lab
+  ensure
+    lab&.stop
+  end
+
   def initialize(name)
     @name = name
     @ours_ns = "ldp4r-#{name}-ours"

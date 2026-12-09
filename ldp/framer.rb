@@ -32,7 +32,7 @@ module LDP
   #   framer << octets    # => [PDU, ...] each PDU completed
   #
   # A PDU Length past the session's maximum (4096 before it is
-  # negotiated, 3.1), or under the 6 octets of the LDP Identifier, is a
+  # negotiated, 3.1), or under 14 (3.5.1.2.1), is a
   # finding, not an exception: the framer answers it in the list, as a
   # Validation::Finding, and stops, since a TCP stream has no way to find
   # the next PDU (3.5.1.2.1 makes Bad PDU Length fatal). What it holds
@@ -61,8 +61,9 @@ module LDP
       out = []
       while @pending.bytesize >= 4
         len = @pending.byteslice(2, 2).unpack1('n')
-        if len > @max || len < 6
-          @finding = Validation.finding(:bad_pdu_length, "PDU Length #{len}, #{len < 6 ? 'under 6' : "over the maximum #{@max}"}")
+        if len > @max || len < PDU::MIN_LENGTH
+          why = len < PDU::MIN_LENGTH ? "under #{PDU::MIN_LENGTH}" : "over the maximum #{@max}"
+          @finding = Validation.finding(:bad_pdu_length, "PDU Length #{len}, #{why}")
           out << @finding
           break
         end

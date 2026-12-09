@@ -78,4 +78,18 @@ class Framer_Test < Test::Unit::TestCase
   def test_a_length_under_six_is_a_finding
     assert_equal :bad_pdu_length, (Framer.new << [1, 5].pack('nn')).first.name
   end
+
+  # RFC 5036 3.5.1.2.1: a PDU Length under 14 is fatal. The framer stops
+  # on it, and a valid PDU after it in the same read never comes out.
+  def test_a_length_under_fourteen_stops_before_the_next_pdu
+    (6..13).each do |len|
+      bad = [1, len].pack('nn') + "\x0a\x00\x00\x01\x00\x00".b + ("\x00".b * (len - 6))
+      f = Framer.new
+      out = f << (bad + keepalive)
+      assert_equal [:bad_pdu_length], out.map(&:name), "PDU Length #{len}"
+      assert f.stopped?
+      assert_empty f << keepalive
+    end
+    assert_equal [PDU], (Framer.new << keepalive).map(&:class), 'a KeepAlive PDU is 14'
+  end
 end

@@ -44,6 +44,10 @@ module LDP
   class PDU
     VERSION = 1
     HEADER = 10
+    # RFC 5036 3.5.1.2.1: a PDU Length under 14 is too small, a fatal
+    # Bad PDU Length: the LDP Identifier and the smallest message, a
+    # header and a Message ID.
+    MIN_LENGTH = 14
     PORT = 646
 
     attr_reader :version, :ldp_id, :messages, :trailer
