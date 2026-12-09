@@ -239,6 +239,91 @@ class Kernel_Test < Test::Unit::TestCase
     assert_empty @k.refused
   end
 
+  # A delete the kernel refuses leaves the route there. The writer keeps
+  # it as installed, says so, does not try again in a loop, and deletes
+  # it on retry (clear.neighbor). An absent route counts as deleted.
+  def test_a_refused_label_delete_keeps_the_route
+    pop = { via: '10.1.0.2', dev: 'e0', label: :pop }
+    @k.apply({ 24_000 => { fec: P, next_hops: [pop] } }, {})
+    @nl.refuse(:delete_label, :ENOBUFS)
+    notes = @k.apply({}, {})
+    assert_equal [:warn], notes.map(&:level)
+    assert_match(/label route 24000 not deleted: ENOBUFS/, notes.first.message)
+    assert_equal({ 24_000 => [pop] }, @k.installed_labels, 'as the kernel has it')
+    assert_equal :ENOBUFS, @k.refused.dig(24_000, :answer)
+    @nl.log.clear
+    assert_equal [], @k.apply({}, {}), 'not tried again in a loop'
+    assert_empty @nl.log
+    @k.retry
+    @k.apply({}, {})
+    assert_empty @nl.mpls
+    assert_empty @k.installed_labels
+    # Gone already: deleted, as far as the writer goes.
+    @k.apply({ 24_001 => { fec: P, next_hops: [pop] } }, {})
+    @nl.mpls.clear
+    @k.apply({}, {})
+    assert_empty @k.installed_labels
+    assert_empty @k.refused
+  end
+
+  def test_a_refused_overlay_delete_keeps_the_overlay
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    notes = @k.apply({}, {})
+    assert_equal [:warn], notes.map(&:level)
+    assert_match(/overlay #{Regexp.escape(P)} not removed: EPERM/, notes.first.message)
+    assert_equal({ [P, 19] => [A] }, ours)
+    assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+    @nl.log.clear
+    assert_equal [], @k.apply({}, {}), 'not tried again in a loop'
+    assert_empty @nl.log
+    @k.retry
+    @k.apply({}, {})
+    assert_empty ours
+    assert_empty @k.installed_overlays
+    # ESRCH: no route of ours at the key, so nothing of ours to keep.
+    @k.apply({}, row(19, A))
+    @nl.ip.delete([P, 19])
+    @k.apply({}, {})
+    assert_empty @k.installed_overlays
+    assert_empty @k.refused
+  end
+
+  # A new key's change: the add goes, the old key's delete is refused.
+  # The old route stays, kept to delete on retry.
+  def test_a_refused_delete_of_the_old_key_is_kept
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    notes = @k.apply({}, row(18, B))
+    assert_equal({ [P, 18] => [B], [P, 19] => [A] }, ours)
+    assert_include notes.map(&:message), "overlay #{P} metric 19 not removed: EPERM"
+    assert_equal({ [P, 19] => :EPERM }, @k.stale)
+    @nl.log.clear
+    @k.apply({}, row(18, B))
+    assert_empty @nl.log, 'not tried again in a loop'
+    @k.retry
+    @k.apply({}, row(18, B))
+    assert_equal({ [P, 18] => [B] }, ours)
+    assert_empty @k.stale
+  end
+
+  # A same-key change whose delete is refused: ours is still there, with
+  # the old next hops. The writer keeps it, and adds nothing.
+  def test_a_refused_delete_in_a_same_key_change_keeps_the_old
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    notes = @k.apply({}, row(19, B))
+    assert_equal ["overlay #{P} not changed: EPERM"], notes.map(&:message)
+    assert_equal({ [P, 19] => [A] }, ours)
+    assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+    assert_equal [:delete_route], ops.last(1), 'no add on top of ours'
+    @nl.log.clear
+    assert_equal [], @k.apply({}, row(19, B)), 'not tried again in a loop'
+    @k.retry
+    @k.apply({}, row(19, B))
+    assert_equal({ [P, 19] => [B] }, ours)
+  end
+
   # The block is the label table's only guard.
   def test_no_label_write_leaves_the_block
     assert_raise_message(/label 16 is outside the block 24000-31999/) do

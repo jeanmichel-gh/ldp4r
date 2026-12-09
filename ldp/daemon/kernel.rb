@@ -82,6 +82,8 @@ module LDP
         @overlays = {}  # prefix => { metric:, next_hops: } as in the kernel
         @labels = {}    # label => next_hops as in the kernel
         @refused = {}   # prefix or label => { want:, reason:, ... }
+        @stale = {}     # [prefix, metric] => the answer: an old key not deleted
+        @stale_due = false
       end
 
       # Clears protocol 193's leftovers, after taking the namespace's
@@ -117,13 +119,19 @@ module LDP
         (want.keys | @labels.keys | refused_labels).sort.each { notes.concat(label(_1, want[_1])) }
         wanted = overlays.select { _2[:installed] }.transform_values { { metric: _1[:metric], next_hops: _1[:next_hops] } }
         (wanted.keys | @overlays.keys | refused_overlays).sort.each { notes.concat(overlay(_1, wanted[_1])) }
+        notes.concat(delete_stale) if @stale_due
         notes
       end
 
-      # Forgets what the kernel refused, so the next apply tries again.
+      # Forgets what the kernel refused, so the next apply tries again,
+      # old keys not deleted too.
       def retry
         @refused.clear
+        @stale_due = true
       end
+
+      # Old keys of ours the kernel would not delete, with its answer.
+      def stale = @stale.dup
 
       # Lsr's overlays as the kernel has them: a row Lsr installs but the
       # kernel refused says why.
@@ -154,13 +162,21 @@ module LDP
           @refused.delete(label)
           return []
         end
-        return [] if hops && @refused.dig(label, :want) == hops
+        # Refused already, a write or a delete: not again in a loop.
+        return [] if @refused.key?(label) && @refused[label][:want] == hops
 
         @refused.delete(label)
         if hops.nil?
-          @labels.delete(label)
           answer = @netlink.delete_label(label)
-          return [Note.new(answer ? :warn : :info, "label route #{label} deleted#{" (#{answer})" if answer}", { label: label })]
+          # The kernel answers 0 for an empty slot (measured); ENOENT is
+          # as good. Anything else leaves the route in the slot, so the
+          # writer keeps it, to delete on retry.
+          if answer && answer != :ENOENT
+            @refused[label] = { want: nil, reason: :kernel, answer: answer }
+            return [Note.new(:warn, "label route #{label} not deleted: #{answer}", { label: label, answer: answer })]
+          end
+          @labels.delete(label)
+          return [Note.new(:info, "label route #{label} deleted#{" (#{answer})" if answer}", { label: label })]
         end
 
         answer = @netlink.set_label(label, hops)
@@ -179,14 +195,24 @@ module LDP
 
       def overlay(prefix, want)
         have = @overlays[prefix]
-        @refused.delete(prefix) if want.nil?
-        return [] if have == want
-        return [] if want && @refused.dig(prefix, :want) == want
+        if have == want
+          # What the kernel has already.
+          @refused.delete(prefix)
+          return []
+        end
+        # Refused already, a write or a delete: not again in a loop.
+        return [] if @refused.key?(prefix) && @refused[prefix][:want] == want
 
         @refused.delete(prefix)
         if want.nil?
+          answer = delete(prefix, have[:metric])
+          # ESRCH: no route of ours at the key, so nothing to keep.
+          # Anything else leaves ours there: kept, to delete on retry.
+          if answer && answer != :ESRCH
+            @refused[prefix] = { want: nil, reason: :kernel, answer: answer }
+            return [Note.new(:warn, "overlay #{prefix} not removed: #{answer}", { prefix: prefix, answer: answer })]
+          end
           @overlays.delete(prefix)
-          delete(prefix, have[:metric])
           return [Note.new(:info, "overlay #{prefix} removed", { prefix: prefix, old: have })]
         end
         return add(prefix, want, :added) if have.nil?
@@ -194,9 +220,15 @@ module LDP
         if have[:metric] == want[:metric]
           # The same key: the IGP's route carries the prefix between the
           # delete and the add.
-          @overlays.delete(prefix)
           started = @clock.call
-          delete(prefix, have[:metric])
+          answer = delete(prefix, have[:metric])
+          if answer && answer != :ESRCH
+            # Ours is still there, with the old next hops: kept, and the
+            # change waits for retry.
+            @refused[prefix] = { want: want, reason: :kernel, answer: answer }
+            return [Note.new(:warn, "overlay #{prefix} not changed: #{answer}", { prefix: prefix, answer: answer })]
+          end
+          @overlays.delete(prefix)
           notes = add(prefix, want, :changed, old: have)
           notes.first.data[:gap] = @clock.call - started
           notes
@@ -205,9 +237,25 @@ module LDP
           # goes even when the new is refused.
           @overlays.delete(prefix)
           notes = add(prefix, want, :changed, old: have)
-          delete(prefix, have[:metric])
-          notes
+          notes + forget_old(prefix, have[:metric], delete(prefix, have[:metric]))
         end
+      end
+
+      # An old key's delete: gone, or ESRCH, none of ours there. Anything
+      # else leaves ours in the kernel, kept to delete on retry.
+      def forget_old(prefix, metric, answer)
+        if answer && answer != :ESRCH
+          @stale[[prefix, metric]] = answer
+          return [Note.new(:warn, "overlay #{prefix} metric #{metric} not removed: #{answer}",
+                           { prefix: prefix, metric: metric, answer: answer })]
+        end
+        @stale.delete([prefix, metric])
+        []
+      end
+
+      def delete_stale
+        @stale_due = false
+        @stale.keys.flat_map { |(prefix, metric)| forget_old(prefix, metric, delete(prefix, metric)) }
       end
 
       # A delete qualified by protocol 193. "No such process" means no
