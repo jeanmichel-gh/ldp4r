@@ -113,7 +113,7 @@ act = lambda do |actions|
       # The listener's TTL is the SYN-ACK's: 255 once any peer has GTSM.
       LDP::Daemon::Protect.gtsm(server, nil) if a.min_ttl
       c = conns[a.address]
-      a.min_ttl ? LDP::Daemon::Protect.gtsm(c, a.min_ttl) : LDP::Daemon::Protect.ttl(c, 64) if c
+      a.min_ttl ? LDP::Daemon::Protect.gtsm(c, a.min_ttl) : LDP::Daemon::Protect.off(c) if c
     when LDP::Lsr::Connect
       ttl = min_ttl[a.address]
       Thread.new do

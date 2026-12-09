@@ -93,6 +93,14 @@ class Protect_Test < Test::Unit::TestCase
     assert connects?(P.gtsm(client, nil))
   end
 
+  def test_off_clears_gtsm
+    s = P.gtsm(client)
+    default = Socket.new(:INET, :STREAM).then { |d| d.getsockopt(:IP, :TTL).int.tap { d.close } }
+    P.off(s)
+    assert_equal [default, 0], [s.getsockopt(:IP, :TTL).int, s.getsockopt(:IP, :MINTTL).int]
+    s.close
+  end
+
   def test_ttl_and_check
     s = P.ttl(client, 254)
     assert_equal 254, s.getsockopt(:IP, :TTL).int

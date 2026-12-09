@@ -223,9 +223,12 @@ class Lsr_Test < Test::Unit::TestCase
     assert_empty acts.grep(Lsr::Secure), 'the targeted adjacency leaves GTSM as it was'
     assert_equal 2, lsr.adjacencies.size
     assert lsr.sessions['10.0.0.2:0'].gtsm
-    lsr.tick(15)
+    out = lsr.tick(15)
     assert_equal [[:targeted, '10.0.0.2:0']], lsr.adjacencies.keys, 'the link adjacency went'
     refute_nil lsr.sessions['10.0.0.2:0'], 'the session stays on the targeted one'
+    # GTSM ends with the last Link adjacency, at once (RFC 6720 2.1).
+    assert_equal [nil], out.grep(Lsr::Secure).map(&:min_ttl)
+    refute lsr.sessions['10.0.0.2:0'].gtsm
   end
 
   # 3.5.1.2.1: a datagram shorter than the header is discarded, with a

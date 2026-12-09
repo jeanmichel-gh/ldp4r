@@ -77,6 +77,13 @@ module LDP
 
       # What the session's segments go with from now: ldp4r-sim's TTL of
       # its own.
+      # GTSM no more: no minimum, and the default TTL (IP_TTL -1, ip(7)).
+      def off(sock)
+        sock.setsockopt(Socket::IPPROTO_IP, Socket::IP_MINTTL, [0].pack('i'))
+        sock.setsockopt(Socket::IPPROTO_IP, Socket::IP_TTL, [-1].pack('i'))
+        sock
+      end
+
       def ttl(sock, ttl)
         sock.setsockopt(Socket::IPPROTO_IP, Socket::IP_TTL, [ttl].pack('i'))
         sock

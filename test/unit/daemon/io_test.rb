@@ -164,6 +164,36 @@ class Io_Test < Test::Unit::TestCase
 
   def sec(address, password, min_ttl) = Lsr::Secure.new('p', address, password, min_ttl)
 
+  # A peer left with a Targeted adjacency only: GTSM ends (RFC 6720 2.1),
+  # and the connection held sends at the default TTL with no minimum.
+  def test_gtsm_off_on_the_connection_held
+    c = Socket.new(:INET, :STREAM)
+    c.bind(Addrinfo.tcp('127.0.0.2', 0))
+    c.connect(Addrinfo.tcp('127.0.0.1', @port))
+    _, _, accepted = take(:accepted)
+    @io.adopt('127.0.0.2', accepted)
+    # An Lsr whose peer, 127.0.0.2, has a Link adjacency with G and a
+    # Targeted one; its Secures go to the sockets as ldp4rd's core sends
+    # them.
+    lsr = Lsr.new(lsr_id: '127.0.0.1', interfaces: { 'e0' => '127.0.0.1' }, targeted: ['127.0.0.2'])
+    lsr.start(0)
+    hello = lambda do |targeted|
+      PDU.new(ldp_id: '127.0.0.2:0', messages: [{ type: :hello, message_id: 0, transport_address: '127.0.0.2',
+                                                   common_hello: { targeted: targeted, gtsm: !targeted, request_targeted: targeted } }]).encode
+    end
+    @io.act(lsr.receive_hello('e0', '127.0.0.2', hello.(false), 0).grep(Lsr::Secure))
+    @io.act(lsr.receive_hello(nil, '127.0.0.2', hello.(true), 1).grep(Lsr::Secure))
+    assert_equal [255, 255], [accepted.getsockopt(:IP, :TTL).int, accepted.getsockopt(:IP, :MINTTL).int]
+    # The Link adjacency's hold time runs out; the Targeted one stays.
+    @io.act(lsr.tick(15).grep(Lsr::Secure))
+    assert_equal [[:targeted, '127.0.0.2:0']], lsr.adjacencies.keys
+    assert_equal 0, accepted.getsockopt(:IP, :MINTTL).int, 'no minimum'
+    default = Socket.new(:INET, :STREAM).then { |s| s.getsockopt(:IP, :TTL).int.tap { s.close } }
+    assert_equal default, accepted.getsockopt(:IP, :TTL).int, 'the default TTL'
+  ensure
+    c&.close
+  end
+
   # RFC 5036 2.9.2: the key is on the socket before its SYN, and on the
   # listener for the peer's address. A peer without it gets nowhere.
   def test_md5_on_the_dial_and_on_the_listener

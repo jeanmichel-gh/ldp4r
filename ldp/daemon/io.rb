@@ -232,8 +232,15 @@ module LDP
         old = @lock.synchronize { @secure.fetch(a.address, nil).tap { @secure[a.address] = a } }
         Protect.md5(@server, a.address, a.password) if @server && (a.password || old&.password)
         Protect.gtsm(@server, nil) if @server && a.min_ttl
-        # A connection accepted before the Secure came: from now on.
-        @conns[a.address]&.then { Protect.gtsm(_1, a.min_ttl) } if a.min_ttl
+        # A connection accepted before the Secure came: from now on. GTSM
+        # ended (a peer left with a Targeted adjacency only): off. The
+        # listener keeps TTL 255, which only raises a SYN-ACK's.
+        conn = @conns[a.address]
+        if conn && a.min_ttl
+          Protect.gtsm(conn, a.min_ttl)
+        elsif conn && old&.min_ttl
+          Protect.off(conn)
+        end
       rescue SystemCallError => e
         @log.call(:warn, "secure #{a.address}: #{e.message}")
       end

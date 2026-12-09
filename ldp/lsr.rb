@@ -435,7 +435,13 @@ module LDP
       @answering.delete(a[:source]) if a[:type] == :targeted
       out = [Event.new(:adjacency_down, { type: a[:type], interface: a[:interface], peer: a[:peer],
                                           source: a[:source], reason: 'hold time expired' })]
-      return out if @adjacencies.keys.any? { _1[1] == a[:peer] }
+      if @adjacencies.keys.any? { _1[1] == a[:peer] }
+        # The session stays on what is left; GTSM may end with the last
+        # Link adjacency (RFC 6720 2.1).
+        s = @sessions[a[:peer]]
+        out.concat(secure(s)) if s
+        return out
+      end
 
       s = @sessions[a[:peer]] or return out
       out.concat(run(s, s.shutdown(now, :hold_timer_expired, 'last Hello adjacency gone'), now))
