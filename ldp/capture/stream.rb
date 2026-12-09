@@ -58,13 +58,31 @@ module LDP
       def initialize
         @dirs = {}
         @max = Hash.new(MAX_PDU)
+        @proposed = Hash.new { |h, k| h[k] = [] }
+        @fins = Hash.new { |h, k| h[k] = [] }
       end
 
       # frame: the segment's frame ID; seg: a Frame::Segment.
       def feed(frame, seg)
+        if seg.rst
+          # 3.5.3 negotiates per connection: one reset is retired.
+          retire(seg)
+          return {}
+        end
         d = @dirs[seg.flow] ||= { next: nil, synced: false, buf: String.new, pieces: [], held: {} }
         if seg.syn
+          # A connection on these endpoints starts: what the last one
+          # negotiated is not this one's.
+          @proposed.delete(seg.connection)
+          @max.delete(seg.connection)
+          @fins.delete(seg.connection)
           d.merge!(next: (seg.seq + 1) & 0xffff_ffff, synced: true, buf: String.new, pieces: [], held: {})
+          return {}
+        end
+        if seg.fin && seg.payload.empty?
+          # Closed both ways: retired.
+          @fins[seg.connection] |= [seg.flow]
+          retire(seg) if @fins[seg.connection].size == 2
           return {}
         end
         return {} if seg.payload.empty? && !seg.fin
@@ -96,6 +114,10 @@ module LDP
         out[:continuation] = true if out[:pdus].empty? && d[:synced] && !out[:retransmission]
         out[:next_pdu] = { octets: d[:buf].bytesize, of: total_of(d, seg.connection) } if d[:synced] && !d[:buf].empty?
         out.delete(:pdus) if out[:pdus].empty? && !d[:synced]
+        if seg.fin
+          @fins[seg.connection] |= [seg.flow]
+          retire(seg) if @fins[seg.connection].size == 2
+        end
         out
       end
 
@@ -207,13 +229,21 @@ module LDP
           spans: pieces.map { _1[:frame] }.uniq, pieces: pieces }
       end
 
+      # Forgets a connection: both directions and what it negotiated.
+      def retire(seg)
+        @dirs.delete(seg.flow)
+        @dirs.delete(seg.flow.split('>').reverse.join('>'))
+        @proposed.delete(seg.connection)
+        @max.delete(seg.connection)
+        @fins.delete(seg.connection)
+      end
+
       # The session's Max PDU Length (RFC 5036 3.5.3): the smaller of the
       # two proposals, 255 or less meaning 4096.
       def negotiate(pdu, connection)
         pdu.messages.grep(Message::Initialization).each do |m|
           v = m.common_session&.max_pdu_length.to_i
           v = MAX_PDU if v <= 255
-          @proposed ||= Hash.new { |h, k| h[k] = [] }
           @proposed[connection] << v
           @max[connection] = @proposed[connection].min
         end

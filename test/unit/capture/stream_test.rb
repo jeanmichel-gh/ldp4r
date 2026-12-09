@@ -208,6 +208,63 @@ class Stream_Test < Test::Unit::TestCase
     assert send_seg(big)[:unsynced], 'past the 1000 proposed'
   end
 
+  def init_both(max)
+    init = ->(from, to) { PDU.new(ldp_id: "#{from}:0", messages: [{ type: :initialization, message_id: 1, common_session: { keepalive_time: 30, max_pdu_length: max, receiver_ldp_id: "#{to}:0" } }]).encode }
+    send_seg(init.(A, B))
+    feed(Frames.tcp(B, A, @back, init.(B, A), sport: 646, dport: 40_000))
+    @back += init.(B, A).bytesize
+  end
+
+  def pdu_of(length)
+    # The LDP ID 6, the message header 8, the list's TLV header 4 and
+    # family 2, then 4 per address.
+    n = (length - 20) / 4
+    PDU.new(ldp_id: "#{A}:0", messages: [{ type: :address, message_id: 2, address_list: Array.new(n) { "10.1.#{_1 / 250}.#{_1 % 250 + 1}" } }]).encode
+  end
+
+  # Max PDU Length belongs to one connection: the next on the same
+  # endpoints negotiates afresh (RFC 5036 3.5.3).
+  def test_a_new_connection_negotiates_afresh
+    feed(Frames.tcp(B, A, 7000, flags: [:syn], sport: 646, dport: 40_000))
+    @back = 7001
+    init_both(300)
+    big = pdu_of(404)
+    assert_equal 404, big.byteslice(2, 2).unpack1('n')
+    assert send_seg(big)[:unsynced], 'past the 300 agreed'
+    feed(Frames.tcp(A, B, 50_000, flags: [:syn]))
+    @seq = 50_001
+    feed(Frames.tcp(B, A, 9000, flags: [:syn], sport: 646, dport: 40_000))
+    @back = 9001
+    init_both(500)
+    r = send_seg(big)
+    refute r[:unsynced], r.inspect
+    assert_equal 1, r[:pdus].size
+    assert_empty r[:pdus].first[:errors]
+  end
+
+  # A connection closed both ways is retired: the next, captured without
+  # its SYN, starts from the default.
+  def test_a_closed_connection_is_retired
+    feed(Frames.tcp(B, A, 7000, flags: [:syn], sport: 646, dport: 40_000))
+    @back = 7001
+    init_both(300)
+    feed(Frames.tcp(A, B, @seq, flags: [:fin]))
+    feed(Frames.tcp(B, A, @back, flags: [:fin], sport: 646, dport: 40_000))
+    @seq = 60_000
+    r = send_seg(pdu_of(404))
+    refute r[:unsynced], r.inspect
+    assert_equal 1, r[:pdus]&.size, r.inspect
+  end
+
+  def test_a_reset_connection_is_retired
+    feed(Frames.tcp(B, A, 7000, flags: [:syn], sport: 646, dport: 40_000))
+    @back = 7001
+    init_both(300)
+    feed(Frames.tcp(B, A, @back, flags: [:rst], sport: 646, dport: 40_000))
+    @seq = 60_000
+    assert_equal 1, send_seg(pdu_of(404))[:pdus]&.size
+  end
+
   def test_directions_are_apart
     pdu = mapping(16)
     send_seg(pdu.byteslice(0, 10))
