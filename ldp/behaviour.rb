@@ -64,15 +64,17 @@ module LDP
     # fec      wrong_label: the prefix it maps, a label from its block
     # address  address_withdraw: the address it withdraws; its first
     #          interface's when not given
+    # lsr      an Lsr already running, for ldp4r-sim's /api/behave; see
+    #          adopt
     # Everything else is the Lsr's.
-    def initialize(name, after: 1.0, period: 2.0, fec: '10.0.0.77/32', address: nil, **lsr_options)
+    def initialize(name, after: 1.0, period: 2.0, fec: '10.0.0.77/32', address: nil, lsr: nil, **lsr_options)
       raise ArgumentError, "unknown behaviour #{name.inspect}, one of #{SCRIPTS.keys.join(', ')}" unless SCRIPTS.key?(name)
 
       @name = name
       @after = after
       @period = period
       @fec = fec
-      @lsr = Lsr.new(**lsr_options)
+      @lsr = lsr || Lsr.new(**lsr_options)
       @address = address || @lsr.interfaces.values.first
       @up_at = nil
       @events = []
@@ -120,6 +122,16 @@ module LDP
 
     def next_due
       [@lsr.next_due, @events.first&.first].compact.min
+    end
+
+    # Takes over an Lsr whose session may be Operational already: the
+    # script counts its after from now.
+    def adopt(now)
+      return [] unless @up_at.nil? && @lsr.sessions.values.any?(&:operational?)
+
+      @up_at = now
+      script_events
+      []
     end
 
     def tick(now)

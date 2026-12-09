@@ -136,4 +136,23 @@ class Behaviour_Test < Test::Unit::TestCase
     assert_equal [:session_rejected_advertisement_mode], naks(out)
   end
 
+
+  # ldp4r-sim's /api/behave: a script over an Lsr already Operational.
+  def test_adopt_an_operational_lsr
+    b = nak_init_waiting
+    lsr = b.lsr
+    keepalive = PDU.new(ldp_id: "#{PEER}:0", messages: [{ type: :keepalive, message_id: 2 }]).encode
+    lsr.receive(PEER, peer_init, 1)
+    lsr.receive(PEER, keepalive, 1)
+    assert lsr.sessions.values.first.operational?
+    s = Behaviour.new(:wrong_label, after: 2, lsr: lsr)
+    assert_same lsr, s.lsr
+    assert_equal [], s.adopt(10)
+    assert_operator s.next_due, :<=, 12
+    out = s.tick(12)
+    sent = out.grep(Lsr::Send).flat_map { _1.pdu.messages }.map(&:name)
+    assert_include sent, :label_mapping
+    assert_equal [], Behaviour.new(:wrong_label, lsr: Lsr.new(lsr_id: '10.0.0.3')).adopt(0), 'nothing Operational'
+  end
+
 end

@@ -96,4 +96,68 @@ class Io_Test < Test::Unit::TestCase
   ensure
     b&.close
   end
+
+  # ldp4r-sim's octets as given, on a connection the Io holds.
+  def test_raw_octets_on_a_session
+    peer = TCPSocket.new('127.0.0.1', @port)
+    _, address, sock = take(:accepted)
+    @io.adopt(address, sock)
+    @io.act([Daemon::Io::Raw.new(address, "\x00\x01junk".b)])
+    assert peer.wait_readable(5)
+    assert_equal "\x00\x01junk".b, peer.readpartial(100)
+  end
+
+  # Without a device and to a unicast address, as ldp4r-sim's
+  # unprivileged test runs it: Hellos to that address, a raw Hello with
+  # its own TTL, and the TTL each arrived with.
+  def test_unicast_hellos_and_a_raw_hello_with_its_ttl
+    @io.close
+    items = Queue.new
+    @io = Daemon::Io.new(interfaces: { 'lo' => '127.0.0.9' }, transport_address: '127.0.0.9', push: ->(i) { items << i },
+                         port: @port, device: false, hello_to: '127.0.0.1').start
+    recv = Socket.new(:INET, :DGRAM)
+    recv.bind(Addrinfo.udp('127.0.0.1', @port))
+    recv.setsockopt(:IP, :RECVTTL, true)
+    hello = PDU.new(ldp_id: '127.0.0.9:0', messages: [{ type: :hello, message_id: 1 }])
+    @io.act([Lsr::SendHello.new('lo', hello)])
+    octets, from, _, *anc = recv.recvmsg(9000)
+    assert_equal [hello.encode, '127.0.0.9'], [octets, from.ip_address]
+    assert_equal 1, anc.find { _1.cmsg_is?(:IP, :TTL) }.data.unpack1('L')
+    @io.act([Daemon::Io::RawHello.new('lo', nil, 'raw'.b, 9)])
+    octets, _, _, *anc = recv.recvmsg(9000)
+    assert_equal ['raw', 9], [octets, anc.find { _1.cmsg_is?(:IP, :TTL) }.data.unpack1('L')]
+    sender = Socket.new(:INET, :DGRAM)
+    sender.send('back', 0, Addrinfo.udp('127.0.0.9', @port))
+    item = nil
+    item = items.pop(timeout: 5) until item.nil? == false && item[0] == :hello
+    assert_equal ['lo', '127.0.0.1', 'back'], item[1, 3]
+  ensure
+    recv&.close
+    sender&.close
+  end
+
+  # A connection of its own: the octets written, what came back pushed
+  # as a call for the core's probe_read.
+  def test_a_probe
+    @io.close
+    items = Queue.new
+    @io = Daemon::Io.new(interfaces: {}, transport_address: '127.0.0.9', push: ->(i) { items << i }, port: @port)
+    server = TCPServer.new('127.0.0.1', @port)
+    @io.act([Daemon::Io::Probe.new('127.0.0.1', '127.0.0.19', 'ask'.b)])
+    conn = server.accept
+    assert_equal '127.0.0.19', conn.remote_address.ip_address
+    assert_equal 'ask', conn.readpartial(10)
+    conn.write('answer')
+    conn.close
+    kind, block, = items.pop(timeout: 10)
+    assert_equal :call, kind
+    core = Object.new
+    def core.probe_read(*args, closed:) = @got = args + [closed]
+    def core.got = @got
+    block.call(core)
+    assert_equal ['127.0.0.1', 'answer', true], core.got
+  ensure
+    server&.close
+  end
+
 end

@@ -71,8 +71,11 @@ ldp/capture.rb      ldp4r capture: tcpdump, one JSON line per frame
 ldp/capture/        pcap.rb, the reader; frame.rb, a frame's layers;
                     stream.rb, PDUs out of TCP segments with spans and
                     pieces; dissect.rb, a PDU's fields; field.rb
-ldp/sim/            ldp4r-sim
-exe/                the programs: ldp4rd, ldp4r-cli, ldp4r
+ldp/sim/            ldp4r-sim: injector.rb, the peer and what it
+                    sends, the Runner's core; http.rb, the API, as
+                    bfd4r-sim's; config.rb, the file; server.rb, the
+                    program
+exe/                the programs: ldp4rd, ldp4r-cli, ldp4r, ldp4r-sim
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier, in one process on a manual
@@ -85,16 +88,20 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     LDP::Lsr on sockets, lsr_test.rb its test;
                     kernel_test.rb, ldp4rd's writes against the
                     kernel; daemon_test.rb, ldp4rd against FRR;
-                    capture_test.rb, ldp4r capture on a live session
+                    capture_test.rb, ldp4r capture on a live session;
+                    fault_matrix_test.rb, ldp4r-sim against ldp4rd,
+                    which writes docs/fault-matrix.md, rendered by
+                    fault_matrix.rb
 test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     joined in memory on a manual clock; handshake.rb;
                     fake_netlink.rb, a kernel's routes in memory that
                     answers as the measured kernel did; core_net.rb,
                     a daemon core in net.rb; frames.rb, Ethernet
-                    frames and pcap files for the capture tests
+                    frames and pcap files for the capture tests;
+                    sim_net.rb, ldp4r-sim's injector beside an Lsr
 test/fixtures/      captures of FRR's ldpd
-docs/               building-objects.md, daemon.md, capture.md;
-                    then sim.md, fault-matrix.md
+docs/               building-objects.md, daemon.md, capture.md,
+                    sim.md; fault-matrix.md, generated
 ```
 
 ## Conventions
@@ -277,7 +284,12 @@ sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
 sudo env "PATH=$PATH" ruby -I. test/interop/kernel_test.rb # root, the kernel's MPLS
 sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/fault_matrix_test.rb # root, the kernel's MPLS, ldp4rd, ldp4r-sim
 ```
+
+`test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
+root: on the loopback, on a high port, Hellos unicast, no socket bound
+to a device (`Daemon::Io`'s `device:` and `hello_to:`).
 
 The interop tier runs against FRR's `ldpd`, natively in network
 namespaces, or in a container from an image when `LDP4R_FRR_IMAGE`
@@ -290,8 +302,14 @@ profile; changing it needs the owner's word, so use the image there.
 - **Every Behaviour script has a functional test named for it.**
 - An advisory fault (`:notify`) answers with its Notification and
   changes nothing else: the test compares bindings, labels, label
-  routes, overlays and peer addresses before and after. Step 5's fault
+  routes, overlays and peer addresses before and after. The fault
   matrix against `ldp4rd` checks the same, on its kernel routes too.
+- **The fault matrix** (`docs/fault-matrix.md`) is generated: run
+  `test/interop/fault_matrix_test.rb` as root with `LDP4R_MATRIX_DOC`
+  set, never edit it by hand. Our receiver's column is required, and
+  the test fails where `ldp4rd` differs from the RFC. FRR's column is
+  deferred to step 9. `test/unit/docs/fault_matrix_test.rb` holds the
+  document to the catalog.
 - The functional tier sends each Fault to our Lsr. An entry our
   receiver cannot be set up to meet yet is named in
   `test/functional/faults_test.rb`'s `NOT_REACHED`, with the reason.
@@ -377,7 +395,7 @@ pull request with its tests.
 | 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: built, on `claude/capture` |
-| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
+| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Built on `claude/sim`; its pull request waits for step 4's |
 | 6. MD5 and GTSM, then targeted sessions | Not started |
 | 7. routescope: the integration, then its views | Not started |
 | 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
