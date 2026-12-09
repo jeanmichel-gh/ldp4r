@@ -21,6 +21,7 @@
 #++
 
 require 'test/unit'
+require_relative '../support/ports'
 require 'net/http'
 require 'stringio'
 require 'json'
@@ -86,7 +87,7 @@ class Sim_Test < Test::Unit::TestCase
   end
 
   def setup
-    @port = 20_000 + rand(20_000)
+    @port = TestPorts.free
     @receiver = Receiver.new(Lsr.new(lsr_id: RECV, interfaces: { 'lo' => RECV }, hello_interval: 1, hello_hold_time: 5))
     @recv_io = Daemon::Io.new(interfaces: { 'lo' => RECV }, transport_address: RECV, push: ->(j) { @runner.push(j) },
                               port: @port, device: false, hello_to: SIM_IF)

@@ -21,6 +21,7 @@
 #++
 
 require 'test/unit'
+require_relative '../../support/ports'
 require 'ldp/daemon/protect'
 
 # The kernel's MD5 and GTSM, measured on the loopback, unprivileged:
@@ -31,7 +32,7 @@ class Protect_Test < Test::Unit::TestCase
   P = Daemon::Protect
 
   def setup
-    @port = 20_000 + rand(20_000)
+    @port = TestPorts.free
     @server = TCPServer.new('127.0.0.1', @port)
   end
 

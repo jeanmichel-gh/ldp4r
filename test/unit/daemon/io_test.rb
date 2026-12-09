@@ -21,6 +21,7 @@
 #++
 
 require 'test/unit'
+require_relative '../../support/ports'
 require 'socket'
 require 'io/wait'
 require 'ldp4r'
@@ -34,7 +35,7 @@ class Io_Test < Test::Unit::TestCase
 
   def setup
     @items = Queue.new
-    @port = 20_000 + rand(20_000)
+    @port = TestPorts.free
     @io = Daemon::Io.new(interfaces: {}, transport_address: '127.0.0.1', push: ->(i) { @items << i }, port: @port).start
   end
 
