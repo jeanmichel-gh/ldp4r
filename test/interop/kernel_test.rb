@@ -167,6 +167,33 @@ class Kernel_Interop_Test < Test::Unit::TestCase
     refute rows['24005'].key?('to'), 'a pop has no outgoing label'
   end
 
+  # Measured: a replace the kernel refuses leaves the old route in the
+  # label's slot (af_mpls.c builds the new route before it swaps it in).
+  # Out label 3 is refused: "Implicit NULL Label (3) can not be used in
+  # encapsulation". The writer keeps the old as installed, and deletes
+  # it when the FEC goes.
+  def test_a_refused_label_change_keeps_the_old_route
+    v = kernel(<<~RUBY)
+      swap = { via: '10.9.0.2', dev: 'd0', label: 16 }
+      k.apply({ 24_000 => { next_hops: [swap] } }, {})
+      notes = k.apply({ 24_000 => { next_hops: [swap.merge(label: 3)] } }, {})
+      kept = k.installed_labels.keys
+      k.apply({}, {})
+      { notes: notes.map(&:message), kept: kept }
+    RUBY
+    assert_match(/label route 24000 refused/, v['notes'].first)
+    assert_equal [24_000], v['kept']
+    assert_empty ns_json('ip -j -f mpls route show'), 'the old route went with the FEC'
+  end
+
+  def test_a_refused_replace_leaves_the_old_route_in_the_kernel
+    ns_sh 'ip -f mpls route add 24000 as 16 via inet 10.9.0.2 dev d0 proto 193'
+    answer = kernel("nl.set_label(24_000, [{ via: '10.9.0.2', dev: 'd0', label: 3 }]).to_s")
+    refute_empty answer
+    rows = ns_json('ip -j -f mpls route show')
+    assert_equal [['24000', '16']], rows.map { [_1['dst'], _1['to']] }
+  end
+
   # After a crash: protocol 193's overlay and label route go at start;
   # isis's label outside the block stays.
   def test_leftovers

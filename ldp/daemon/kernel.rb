@@ -148,8 +148,12 @@ module LDP
       def label(label, hops)
         raise Error, "label #{label} is outside the block #{@block.first}-#{@block.last}" unless @block.cover?(label)
 
-        @refused.delete(label) if hops.nil?
-        return [] if @labels[label] == hops
+        if @labels[label] == hops
+          # What the kernel has already: the FEC gone with nothing
+          # installed, or the old next hops back after a refusal.
+          @refused.delete(label)
+          return []
+        end
         return [] if hops && @refused.dig(label, :want) == hops
 
         @refused.delete(label)
@@ -161,7 +165,10 @@ module LDP
 
         answer = @netlink.set_label(label, hops)
         if answer
-          @labels.delete(label)
+          # A refused write leaves the slot as it was: Linux builds the
+          # new route before it swaps it in (af_mpls.c, measured in
+          # test/interop/kernel_test.rb). So an old route stays in
+          # @labels, and goes when its FEC does.
           @refused[label] = { want: hops, reason: :kernel, answer: answer }
           return [Note.new(:warn, "label route #{label} refused: #{answer}", { label: label, answer: answer })]
         end

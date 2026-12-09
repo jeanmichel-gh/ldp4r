@@ -189,6 +189,11 @@ From the design, and the reason for most of ldp4rd's care:
     never compared. `mpls_route_del` empties the slot whatever its
     protocol, and answers 0 even when it was empty (measured too, in
     test/interop/kernel_test.rb).
+  - A replace the kernel refuses leaves the old route in the slot
+    (measured: out label 3, "Implicit NULL Label (3) can not be used
+    in encapsulation"). The writer keeps the old route as installed,
+    does not try the refused one again until the route changes, and
+    deletes the old one when its FEC goes.
 
   So the exception holds only while the block is exclusive: ldp4rd
   refuses to start on a block that overlaps another writer's range, or

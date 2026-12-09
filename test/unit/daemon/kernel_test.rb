@@ -207,6 +207,38 @@ class Kernel_Test < Test::Unit::TestCase
     assert_empty @nl.mpls
   end
 
+  # A refused replace leaves the old route in the label's slot: Linux
+  # builds the new route before it swaps it in (af_mpls.c), measured in
+  # test/interop/kernel_test.rb. The writer keeps it as installed, and
+  # deletes it when the FEC goes.
+  def test_a_refused_label_change_keeps_the_old_route
+    swap = { via: '10.1.0.2', dev: 'e0', label: 16 }
+    other = { via: '10.1.0.2', dev: 'e0', label: 3 }
+    @k.apply({ 24_000 => { fec: P, next_hops: [swap] } }, {})
+    @nl.refuse(:set_label, :EINVAL)
+    notes = @k.apply({ 24_000 => { fec: P, next_hops: [other] } }, {})
+    assert_match(/label route 24000 refused/, notes.first.message)
+    assert_equal [swap], @nl.mpls[24_000][:next_hops], 'the kernel kept the old'
+    assert_equal({ 24_000 => [swap] }, @k.installed_labels, 'and so does the writer')
+    assert_equal [], @k.apply({ 24_000 => { fec: P, next_hops: [other] } }, {}), 'not tried again in a loop'
+    @k.apply({}, {})
+    assert_empty @nl.mpls, 'the old route goes with the FEC'
+    assert_empty @k.installed_labels
+    assert_empty @k.refused
+  end
+
+  # A refused change, then the old next hops back: nothing to write,
+  # since the kernel still has them.
+  def test_a_refused_label_change_then_the_old_hops_again
+    swap = { via: '10.1.0.2', dev: 'e0', label: 16 }
+    @k.apply({ 24_000 => { fec: P, next_hops: [swap] } }, {})
+    @nl.refuse(:set_label, :EINVAL)
+    @k.apply({ 24_000 => { fec: P, next_hops: [swap.merge(label: 3)] } }, {})
+    @nl.log.clear
+    assert_equal [], @k.apply({ 24_000 => { fec: P, next_hops: [swap] } }, {})
+    assert_empty @k.refused
+  end
+
   # The block is the label table's only guard.
   def test_no_label_write_leaves_the_block
     assert_raise_message(/label 16 is outside the block 24000-31999/) do
