@@ -102,3 +102,24 @@ jobs:
       - name: Functional tests
         # Lsrs, behaviours and faults in one process, on a manual clock.
         run: bundle exec ruby test/run_functional.rb
+
+  # The image routescope builds (tools/vm-images there): the unit tier
+  # inside it, then the capture helper on a recorded session and each
+  # program's help in the runtime image.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: The unit tier in the image
+        run: docker build --target test .
+      - name: The capture helper on a recorded session
+        run: |
+          docker build -q --target capture -t ldp4r-capture:ci .
+          docker run --rm -v "$PWD/test/fixtures:/f:ro" ldp4r-capture:ci capture -r /f/frr-frr.pcap -c 1 > out.jsonl
+          grep -q '"capture"' out.jsonl && grep -q '"frame":"ldp:' out.jsonl
+      - name: The programs in the runtime image
+        run: |
+          docker build -q -t ldp4r:ci .
+          for p in ldp4rd ldp4r-cli ldp4r-sim; do out=$(docker run --rm --entrypoint $p ldp4r:ci -h); echo "${out%%$'\n'*}"; done
