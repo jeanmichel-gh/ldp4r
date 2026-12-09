@@ -585,6 +585,19 @@ class Lsr_Test < Test::Unit::TestCase
     assert_equal before + 1, net.events(:forwarding).size
   end
 
+  # The kernel uses the route of lowest metric for a prefix (a backup
+  # at a higher metric sits beside it in a dump), whatever the order.
+  def test_the_route_of_lowest_metric_is_used
+    primary = route('10.0.0.9/32', '10.1.0.5', 'e0', metric: 10)
+    backup = route('10.0.0.9/32', '10.2.0.5', 'e1', metric: 20)
+    [[primary, backup], [backup, primary]].each do |dump|
+      lsr = Lsr.new(lsr_id: '10.0.0.1')
+      lsr.update_routes(dump, 0)
+      assert_equal [['10.1.0.5', 'e0']], lsr.send(:next_hops, '10.0.0.9/32').map { _1.values_at(:via, :dev) },
+                   dump.map(&:metric).inspect
+    end
+  end
+
   def test_our_own_ldp_routes_are_not_fecs
     lsr = Lsr.new(lsr_id: '10.0.0.1')
     lsr.update_routes([route('10.0.0.9/32', '10.1.0.5', 'e0', protocol: Lsr::PROTO_LDP)], 0)

@@ -299,7 +299,11 @@ module LDP
 
     # The IGP's routes, all of them, as read from the kernel.
     def update_routes(routes, now)
-      @routes = routes.reject { _1.protocol == PROTO_LDP }.to_h { [_1.prefix, _1] }
+      # The kernel forwards on the route of lowest metric for a prefix; a
+      # dump has the others beside it, in no order to rely on. No metric
+      # is the kernel's priority 0.
+      @routes = routes.reject { _1.protocol == PROTO_LDP }.group_by(&:prefix)
+                      .transform_values { |rs| rs.min_by { _1.metric || 0 } }
       refresh(now)
     end
 
