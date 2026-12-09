@@ -27,7 +27,7 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2 tcpdump
       # Rule 5 of the conventions' amendment 1: name the FRR that ran.
       - name: The FRR that runs
         run: /usr/lib/frr/ldpd --version
@@ -63,6 +63,8 @@ jobs:
       - name: ldp4rd against FRR, as root
         # The required wire test of step 4.
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/daemon_test.rb
+      - name: ldp4r capture on a live session, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/capture_test.rb
 
   ruby:
     name: ruby ${{ matrix.ruby }}

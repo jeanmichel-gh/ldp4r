@@ -67,8 +67,12 @@ ldp/daemon/         ldp4rd and ldp4r-cli: config.rb, the file;
                     api.rb, client.rb and cli.rb, as bfd4r's;
                     server.rb, the program
 ldp/logging.rb      log lines, as bfd4r's
+ldp/capture.rb      ldp4r capture: tcpdump, one JSON line per frame
+ldp/capture/        pcap.rb, the reader; frame.rb, a frame's layers;
+                    stream.rb, PDUs out of TCP segments with spans and
+                    pieces; dissect.rb, a PDU's fields; field.rb
 ldp/sim/            ldp4r-sim
-exe/                the programs: ldp4rd, ldp4r-cli
+exe/                the programs: ldp4rd, ldp4r-cli, ldp4r
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier, in one process on a manual
@@ -80,15 +84,17 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     wire_test.rb its test; lsr_driver.rb runs an
                     LDP::Lsr on sockets, lsr_test.rb its test;
                     kernel_test.rb, ldp4rd's writes against the
-                    kernel; daemon_test.rb, ldp4rd against FRR
+                    kernel; daemon_test.rb, ldp4rd against FRR;
+                    capture_test.rb, ldp4r capture on a live session
 test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     joined in memory on a manual clock; handshake.rb;
                     fake_netlink.rb, a kernel's routes in memory that
                     answers as the measured kernel did; core_net.rb,
-                    a daemon core in net.rb
+                    a daemon core in net.rb; frames.rb, Ethernet
+                    frames and pcap files for the capture tests
 test/fixtures/      captures of FRR's ldpd
-docs/               building-objects.md, daemon.md; then sim.md,
-                    capture.md, fault-matrix.md
+docs/               building-objects.md, daemon.md, capture.md;
+                    then sim.md, fault-matrix.md
 ```
 
 ## Conventions
@@ -270,6 +276,7 @@ sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
 sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
 sudo env "PATH=$PATH" ruby -I. test/interop/kernel_test.rb # root, the kernel's MPLS
 sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR's ldpd, ldp4rd
 ```
 
 The interop tier runs against FRR's `ldpd`, natively in network
@@ -369,7 +376,7 @@ pull request with its tests.
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
-| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: not started |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: built, on `claude/capture` |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
 | 6. MD5 and GTSM, then targeted sessions | Not started |
 | 7. routescope: the integration, then its views | Not started |
