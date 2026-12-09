@@ -22,6 +22,7 @@
 
 require 'test/unit'
 require 'net/http'
+require 'stringio'
 require 'json'
 require 'ldp4r'
 require 'ldp/sim/server'

@@ -165,6 +165,20 @@ class Lab
   # More lines under mpls ldp, such as a neighbor's password, checked
   # in the running configuration as configure_ldp checks its own. The
   # neighbor's password shows as written.
+  # Both sides' discovery and connections, for a failure's message.
+  def state
+    <<~TEXT
+      FRR's discovery:
+      #{frr('show mpls ldp discovery detail')}
+      FRR's neighbors:
+      #{frr('show mpls ldp neighbor detail')}
+      FRR's TCP:
+      #{frr_ns('ss -tan')}
+      our TCP:
+      #{`ip netns exec #{@ours_ns} ss -tan 2>&1`}
+    TEXT
+  end
+
   def frr_ldp(*lines, expect: lines.last)
     ok = wait_for(30) do
       frr_multi(['configure terminal', 'mpls ldp', *lines, 'end'])

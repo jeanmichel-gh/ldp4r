@@ -35,11 +35,16 @@ require 'socket'
 require 'ipaddr'
 require 'ldp4r'
 require 'ldp/runtime/clock'
+require 'ldp/daemon/protect'
 
 $stdout.sync = true
 CONFIG = JSON.parse(ARGV.fetch(0))
 IFACE = CONFIG.fetch('iface')
 LOCAL = CONFIG.fetch('local')
+# Hold our Hellos until the peer's is heard. A peer that hears ours
+# first and dials before we have its adjacency gets No Hello (RFC 5036
+# 2.5.3), then its backoff: the passive case waits for FRR's Hello.
+HOLD_HELLOS = CONFIG.fetch('hold_hellos', false)
 clock = LDP::Runtime::MonotonicClock.new
 routes = CONFIG.fetch('routes', []).map do |r|
   LDP::Lsr::Route.new(prefix: r['prefix'], metric: r['metric'], protocol: r['protocol'],
@@ -69,6 +74,11 @@ Thread.new do
 end
 
 conns = {}
+# RFC 6720 2.3: the minimum TTL of each peer that agreed GTSM, from the
+# Lsr's Secure, as ldp4rd's Io applies it.
+min_ttl = {}
+heard = false
+held = nil
 read_from = lambda do |address, sock|
   Thread.new do
     loop { inbox << [:bytes, address, sock.readpartial(65_536)] }
@@ -93,11 +103,23 @@ act = lambda do |actions|
     say(action: a.class.name.split('::').last, text: a.to_s, **(a.is_a?(LDP::Lsr::Event) ? { kind: a.kind, data: a.data } : {}))
     case a
     when LDP::Lsr::SendHello
-      udp.send(a.pdu.encode, 0, Addrinfo.udp('224.0.0.2', LDP::PDU::PORT))
+      if heard || !HOLD_HELLOS
+        udp.send(a.pdu.encode, 0, Addrinfo.udp('224.0.0.2', LDP::PDU::PORT))
+      else
+        held = a.pdu
+      end
+    when LDP::Lsr::Secure
+      min_ttl[a.address] = a.min_ttl
+      # The listener's TTL is the SYN-ACK's: 255 once any peer has GTSM.
+      LDP::Daemon::Protect.gtsm(server, nil) if a.min_ttl
+      c = conns[a.address]
+      a.min_ttl ? LDP::Daemon::Protect.gtsm(c, a.min_ttl) : LDP::Daemon::Protect.ttl(c, 64) if c
     when LDP::Lsr::Connect
+      ttl = min_ttl[a.address]
       Thread.new do
         s = Socket.new(:INET, :STREAM)
         s.bind(Addrinfo.tcp(LOCAL, 0))
+        LDP::Daemon::Protect.gtsm(s, ttl) if ttl
         s.connect(Addrinfo.tcp(a.address, LDP::PDU::PORT))
         inbox << [:connected, a.address, s]
       rescue SystemCallError => e
@@ -123,13 +145,19 @@ loop do
   end
   now = clock.now
   case item&.first
-  when :hello then act.(lsr.receive_hello(IFACE, item[1], item[2], now))
+  when :hello
+    first = !heard
+    heard = true
+    act.(lsr.receive_hello(IFACE, item[1], item[2], now))
+    # Our first Hello goes at once, not at the next interval.
+    udp.send(held.encode, 0, Addrinfo.udp('224.0.0.2', LDP::PDU::PORT)) if first && held
   when :connected
     conns[item[1]] = item[2]
     read_from.(item[1], item[2])
     act.(lsr.connected(item[1], now))
   when :failed then act.(lsr.closed(item[1], now))
   when :accepted
+    LDP::Daemon::Protect.gtsm(item[2], min_ttl[item[1]]) if min_ttl[item[1]]
     conns[item[1]] = item[2]
     read_from.(item[1], item[2])
     act.(lsr.accepted(item[1], now))
@@ -143,6 +171,7 @@ loop do
     case item[1]
     when 'dump'
       say(dump: { sessions: lsr.sessions.transform_values(&:to_hash), bindings: lsr.bindings,
+                  adjacencies: lsr.adjacencies.values,
                   label_routes: lsr.label_routes, overlays: lsr.overlays, labels: lsr.labels })
     when 'stop'
       act.(lsr.clear(now))

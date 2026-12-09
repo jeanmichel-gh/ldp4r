@@ -64,7 +64,7 @@ class Lsr_Interop_Test < Test::Unit::TestCase
     puts "\n#{name}: FRR #{lab.frr_version}"
     # FRR's loopback, as our IGP would give it: via FRR, on the link.
     routes = [{ prefix: FRR_LOOPBACK, metric: 20, protocol: 188, next_hops: [{ via: Lab::FRR_ADDR, dev: Lab::IF }] }]
-    config = { iface: Lab::IF, local: ours, lsr: OUR_LSR, routes: routes }
+    config = { iface: Lab::IF, local: ours, lsr: OUR_LSR, routes: routes, hold_hellos: role == 'passive' }
     stdin, stdout, stderr, thread = Open3.popen3(*lab.ours_cmd(RbConfig.ruby, '-I', Lab::ROOT,
                                                                File.join(__dir__, 'lsr_driver.rb'), JSON.generate(config)))
     lines = Queue.new
@@ -86,7 +86,15 @@ class Lsr_Interop_Test < Test::Unit::TestCase
       nil
     end
     up = take.(60) { _1['kind'] == 'session' && _1.dig('data', 'to') == 'operational' }
-    assert up, "no session: #{log.last(8)} #{stderr_now(stderr)}"
+    unless up
+      stdin.puts 'dump'
+      dump = take.(5) { _1.key?('dump') }&.fetch('dump')
+      seen = log.reject { _1['action'] == 'SendHello' }
+      flunk "no session in 60 s, #{log.count { _1['action'] == 'SendHello' }} Hellos sent.\n" \
+            "what our Lsr did:\n#{seen.map(&:to_json).join("\n")}\n" \
+            "its adjacencies: #{dump&.fetch('adjacencies', nil).to_json}\nits sessions: #{dump&.fetch('sessions', nil).to_json}\n" \
+            "#{lab.state}\n#{stderr_now(stderr)}"
+    end
     created = log.find { _1['kind'] == 'session_created' }
     assert_equal role, created.dig('data', 'role')
 

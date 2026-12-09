@@ -246,8 +246,11 @@ Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
 - With MD5 and GTSM (step 6, test/interop/auth_test.rb): the session
   comes up with `neighbor A password`, every segment both ways signed
   and at TTL 255. With another key FRR's kernel drops our SYNs. FRR
-  sets G, but took our session's segments at TTL 64 when a break check
-  sent them so: it does not drop below 255. Recorded, not chased.
+  sets G. As the passive side it took our session's segments at TTL 64
+  when a break check sent them so: it does not drop below 255 there.
+  As the active side it does: a SYN-ACK at TTL 64 is dropped, and its
+  connection stays in SYN-SENT (PR #2's review, lsr_test.rb's passive
+  case, whose driver did not apply GTSM). Recorded, not chased.
 - With Targeted Hellos (step 6, test/interop/targeted_test.rb), LDP on
   no interface: `discovery targeted-hello accept` makes FRR answer
   ours, R set; `neighbor A targeted` makes it target us. Both bring the
