@@ -324,6 +324,56 @@ class Kernel_Test < Test::Unit::TestCase
     assert_equal({ [P, 19] => [B] }, ours)
   end
 
+  # A to B with A's delete refused, then back to A: the route kept at A
+  # is ours, and is what the IGP wants again. It is taken back, B goes,
+  # and a retry changes nothing. Before, A's add met it as another
+  # protocol's key, B went, and the retry deleted A: no overlay at all.
+  def test_back_to_a_key_kept_after_a_refused_delete
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    @k.apply({}, row(18, B))
+    notes = @k.apply({}, row(19, A))
+    assert_equal({ [P, 19] => [A] }, ours)
+    assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+    assert_empty @k.stale
+    assert_empty @k.refused
+    assert_not_include notes.map(&:message).join("\n"), 'protocol 193'
+    @k.retry
+    @k.apply({}, row(19, A))
+    assert_equal({ [P, 19] => [A] }, ours, 'the retry keeps it')
+    assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+    assert_equal 19, @nl.best(P)[:metric]
+  end
+
+  # The same, back to A's key with other next hops: the kept route is
+  # ours, so it is changed in place, a delete then an add.
+  def test_back_to_a_kept_key_with_other_next_hops
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    @k.apply({}, row(18, B))
+    @k.apply({}, row(19, B))
+    assert_equal({ [P, 19] => [B] }, ours)
+    assert_equal({ P => { metric: 19, next_hops: [B] } }, @k.installed_overlays)
+    assert_empty @k.stale
+    @k.retry
+    @k.apply({}, row(19, B))
+    assert_equal({ [P, 19] => [B] }, ours)
+  end
+
+  # A kept key, the overlay gone meanwhile, then wanted again at A.
+  def test_a_kept_key_wanted_again_after_the_overlay_went
+    @k.apply({}, row(19, A))
+    @nl.refuse(:delete_route, :EPERM)
+    @k.apply({}, row(18, B))
+    @k.apply({}, {})
+    assert_equal({ [P, 19] => [A] }, ours, 'B went; A is still kept')
+    @k.apply({}, row(19, A))
+    assert_equal({ [P, 19] => [A] }, ours)
+    assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+    assert_empty @k.stale
+    assert_empty @k.refused
+  end
+
   # The block is the label table's only guard.
   def test_no_label_write_leaves_the_block
     assert_raise_message(/label 16 is outside the block 24000-31999/) do

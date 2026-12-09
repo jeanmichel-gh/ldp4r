@@ -82,7 +82,7 @@ module LDP
         @overlays = {}  # prefix => { metric:, next_hops: } as in the kernel
         @labels = {}    # label => next_hops as in the kernel
         @refused = {}   # prefix or label => { want:, reason:, ... }
-        @stale = {}     # [prefix, metric] => the answer: an old key not deleted
+        @stale = {}     # [prefix, metric] => { answer:, next_hops: }: an old key of ours not deleted
         @stale_due = false
       end
 
@@ -131,7 +131,7 @@ module LDP
       end
 
       # Old keys of ours the kernel would not delete, with its answer.
-      def stale = @stale.dup
+      def stale = @stale.transform_values { _1[:answer] }
 
       # Lsr's overlays as the kernel has them: a row Lsr installs but the
       # kernel refused says why.
@@ -204,6 +204,10 @@ module LDP
         return [] if @refused.key?(prefix) && @refused[prefix][:want] == want
 
         @refused.delete(prefix)
+        # A key we kept, ours, is the one wanted: resolved first, or the
+        # add would meet our own route as another protocol's.
+        return take_back(prefix, want, have) if want && @stale.key?([prefix, want[:metric]])
+
         if want.nil?
           answer = delete(prefix, have[:metric])
           # ESRCH: no route of ours at the key, so nothing to keep.
@@ -237,15 +241,41 @@ module LDP
           # goes even when the new is refused.
           @overlays.delete(prefix)
           notes = add(prefix, want, :changed, old: have)
-          notes + forget_old(prefix, have[:metric], delete(prefix, have[:metric]))
+          notes + forget_old(prefix, have, delete(prefix, have[:metric]))
         end
+      end
+
+      # The IGP wants a key whose route of ours was kept after a refused
+      # delete. Its next hops the same: taken back as it is. Others: a
+      # same-key change on it. Then what we had at another key goes.
+      def take_back(prefix, want, have)
+        key = [prefix, want[:metric]]
+        kept = @stale.delete(key)
+        if kept[:next_hops] == want[:next_hops]
+          @overlays[prefix] = want
+          notes = [Note.new(:info, "overlay #{prefix} taken back at metric #{want[:metric]}",
+                            { prefix: prefix, metric: want[:metric], next_hops: want[:next_hops], old: have }.compact)]
+        else
+          answer = delete(prefix, want[:metric])
+          if answer && answer != :ESRCH
+            @stale[key] = kept
+            @refused[prefix] = { want: want, reason: :kernel, answer: answer }
+            return [Note.new(:warn, "overlay #{prefix} not changed: #{answer}", { prefix: prefix, answer: answer })]
+          end
+          @overlays.delete(prefix)
+          notes = add(prefix, want, :changed, old: have)
+        end
+        return notes unless have && have[:metric] != want[:metric]
+
+        notes + forget_old(prefix, have, delete(prefix, have[:metric]))
       end
 
       # An old key's delete: gone, or ESRCH, none of ours there. Anything
       # else leaves ours in the kernel, kept to delete on retry.
-      def forget_old(prefix, metric, answer)
+      def forget_old(prefix, old, answer)
+        metric = old[:metric]
         if answer && answer != :ESRCH
-          @stale[[prefix, metric]] = answer
+          @stale[[prefix, metric]] = { answer: answer, next_hops: old[:next_hops] }
           return [Note.new(:warn, "overlay #{prefix} metric #{metric} not removed: #{answer}",
                            { prefix: prefix, metric: metric, answer: answer })]
         end
@@ -255,7 +285,15 @@ module LDP
 
       def delete_stale
         @stale_due = false
-        @stale.keys.flat_map { |(prefix, metric)| forget_old(prefix, metric, delete(prefix, metric)) }
+        @stale.to_a.flat_map do |(prefix, metric), kept|
+          # Never the key the overlay is at now.
+          if @overlays[prefix]&.dig(:metric) == metric
+            @stale.delete([prefix, metric])
+            next []
+          end
+
+          forget_old(prefix, { metric: metric, next_hops: kept[:next_hops] }, delete(prefix, metric))
+        end
       end
 
       # A delete qualified by protocol 193. "No such process" means no
