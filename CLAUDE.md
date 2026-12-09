@@ -59,7 +59,11 @@ ldp/fault.rb        LDP::Fault: the catalog of crafted PDUs, one per
 ldp/behaviour.rb    LDP::Behaviour: a peer that misbehaves over time,
                     an Lsr inside, on one of seven scripts
 ldp/runtime/        the clock (step 2) and the scheduler, as bfd4r's
-ldp/daemon/         ldp4rd and ldp4r-cli
+ldp/daemon/         ldp4rd and ldp4r-cli. Built so far (step 4a):
+                    config.rb, the file; events.rb, the stream, as
+                    bfd4r's; kernel.rb, the routes written through a
+                    netlink port; core.rb, all three around an Lsr on
+                    a clock, with no socket or thread
 ldp/sim/            ldp4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
@@ -72,8 +76,10 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     peer.rb is a scripted peer on the codec alone,
                     wire_test.rb its test; lsr_driver.rb runs an
                     LDP::Lsr on sockets, lsr_test.rb its test
-test/support/       helpers for the tests: pcap.rb, and net.rb, Lsrs
-                    joined in memory on a manual clock
+test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
+                    joined in memory on a manual clock; handshake.rb;
+                    fake_netlink.rb, a kernel's routes in memory that
+                    answers as the measured kernel did
 test/fixtures/      captures of FRR's ldpd
 docs/               building-objects.md, then daemon.md, sim.md,
                     capture.md, fault-matrix.md
@@ -163,6 +169,9 @@ From the design, and the reason for most of ldp4rd's care:
   never runs beside FRR's `ldpd` or another ldp4rd.
 - The IGP's route is never touched. ldp4rd never sends a route
   `replace`: a delete qualified by protocol 193, then an exclusive add.
+- A label route inside the block is ours by the block's rule, so a
+  change to it is written in one step, with no gap for transit traffic.
+  A write outside the block raises, whatever asked for it.
 
 ## Other daemons are for interop
 
@@ -324,7 +333,7 @@ pull request with its tests.
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
-| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts. 4a, the file, events, the kernel writer and the core on a manual clock: built on `claude/daemon-core`. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: not started. 4c, `ldp4r capture`: not started |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
 | 6. MD5 and GTSM, then targeted sessions | Not started |
 | 7. routescope: the integration, then its views | Not started |

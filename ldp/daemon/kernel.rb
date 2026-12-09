@@ -1,0 +1,227 @@
+#--
+# Copyright 2026 Jean-Michel Esnault.
+# All rights reserved.
+# See LICENSE.txt for permissions.
+#
+#
+# This file is part of LDP4R.
+#
+# LDP4R is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# LDP4R is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with LDP4R.  If not, see <http://www.gnu.org/licenses/>.
+#++
+
+module LDP
+  module Daemon
+    # ldp4rd's routes in the kernel: the label routes and IPv4 overlays
+    # LDP::Lsr wants, written through a netlink port. The rules are
+    # routescope docs/design/ldp.md, "The kernel":
+    #
+    # - **Overlays are never replaced.** Every write is one the kernel
+    #   refuses when the route is not ours: a delete qualified by
+    #   protocol 193, or an exclusive add. A change at the same key
+    #   (table, prefix, metric) is a delete then an add, and the IGP's
+    #   route carries the prefix between them; the event gives that gap.
+    #   A change of key is an add at the new key, then a delete of the
+    #   old. A delete answering "No such process" does not stop the add.
+    # - **A refused add is not retried in a loop.** It is kept, shown as
+    #   key_taken (naming the protocol at the key) or kernel (with the
+    #   kernel's answer), and tried again when the overlay Lsr wants
+    #   changes, or on retry (clear.neighbor).
+    # - **Label routes stay in the block.** The kernel ignores the
+    #   protocol on a label route's delete, so the block is the only
+    #   guard: a write outside it raises, whatever asked for it. Inside
+    #   the block every label route is ours, so a change is written in
+    #   one step, with no gap for transit traffic.
+    # - **After a crash**, start deletes what protocol 193 left: label
+    #   routes in the block, and overlays. A label route in the block of
+    #   another protocol is a misconfiguration, refused naming it.
+    #
+    # The port answers nil when the kernel took the write, else the
+    # errno's name, such as :EEXIST or :ESRCH:
+    #
+    #   add_route(prefix:, metric:, next_hops:)   protocol 193, CREATE|EXCL, main table
+    #   delete_route(prefix:, metric:)            qualified by protocol 193
+    #   route_protocol(prefix:, metric:)          the protocol at a key, or nil
+    #   set_label(label, next_hops)
+    #   delete_label(label)
+    #   routes        [{ prefix:, metric:, protocol: }], the main table
+    #   label_routes  [{ label:, protocol: }]
+    class Kernel
+      class Error < StandardError; end
+
+      PROTO = 193
+
+      # A write, for the event stream: kind :forwarding.
+      Note = Struct.new(:level, :message, :data)
+
+      attr_reader :block
+
+      # netlink  the port
+      # block    the label block, a Range
+      # clock    a callable answering monotonic seconds, to measure the
+      #          gap of a same-key change
+      def initialize(netlink:, block:, clock: -> { 0.0 })
+        @netlink = netlink
+        @block = block
+        @clock = clock
+        @overlays = {}  # prefix => { metric:, next_hops: } as in the kernel
+        @labels = {}    # label => next_hops as in the kernel
+        @refused = {}   # prefix or label => { want:, reason:, ... }
+      end
+
+      # Clears protocol 193's leftovers, after taking the namespace's
+      # lock. Answers the notes.
+      def start
+        foreign = @netlink.label_routes.select { @block.cover?(_1[:label]) && _1[:protocol] != PROTO }
+        unless foreign.empty?
+          raise Error, "label route #{foreign.map { "#{_1[:label]} (protocol #{_1[:protocol]})" }.join(', ')} " \
+                       "in the block #{@block.first}-#{@block.last} is another writer's: the blocks overlap"
+        end
+
+        notes = []
+        @netlink.label_routes.each do |r|
+          next unless @block.cover?(r[:label]) && r[:protocol] == PROTO
+
+          @netlink.delete_label(r[:label])
+          notes << Note.new(:info, "leftover label route #{r[:label]} deleted", { label: r[:label] })
+        end
+        @netlink.routes.each do |r|
+          next unless r[:protocol] == PROTO
+
+          @netlink.delete_route(prefix: r[:prefix], metric: r[:metric])
+          notes << Note.new(:info, "leftover overlay #{r[:prefix]} metric #{r[:metric]} deleted", { prefix: r[:prefix], metric: r[:metric] })
+        end
+        notes
+      end
+
+      # Writes what changed between what the kernel has and what Lsr
+      # wants (Lsr#label_routes and Lsr#overlays). Answers the notes.
+      def apply(label_routes, overlays)
+        notes = []
+        want = label_routes.to_h { |label, r| [label, r[:next_hops]] }
+        (want.keys | @labels.keys | refused_labels).sort.each { notes.concat(label(_1, want[_1])) }
+        wanted = overlays.select { _2[:installed] }.transform_values { { metric: _1[:metric], next_hops: _1[:next_hops] } }
+        (wanted.keys | @overlays.keys | refused_overlays).sort.each { notes.concat(overlay(_1, wanted[_1])) }
+        notes
+      end
+
+      # Forgets what the kernel refused, so the next apply tries again.
+      def retry
+        @refused.clear
+      end
+
+      # Lsr's overlays as the kernel has them: a row Lsr installs but the
+      # kernel refused says why.
+      def overlays(rows)
+        rows.to_h do |prefix, row|
+          r = @refused[prefix]
+          next [prefix, row] unless row[:installed] && r
+
+          [prefix, { installed: false, reason: r[:reason] }.merge(r.slice(:protocol, :answer))]
+        end
+      end
+
+      def installed_overlays = @overlays.transform_values(&:dup)
+      def installed_labels = @labels.dup
+      def refused = @refused.transform_values { _1.except(:want) }
+
+      private
+
+      def refused_labels = @refused.keys.grep(Integer)
+      def refused_overlays = @refused.keys.grep(String)
+
+      def label(label, hops)
+        raise Error, "label #{label} is outside the block #{@block.first}-#{@block.last}" unless @block.cover?(label)
+
+        @refused.delete(label) if hops.nil?
+        return [] if @labels[label] == hops
+        return [] if hops && @refused.dig(label, :want) == hops
+
+        @refused.delete(label)
+        if hops.nil?
+          @labels.delete(label)
+          answer = @netlink.delete_label(label)
+          return [Note.new(answer ? :warn : :info, "label route #{label} deleted#{" (#{answer})" if answer}", { label: label })]
+        end
+
+        answer = @netlink.set_label(label, hops)
+        if answer
+          @labels.delete(label)
+          @refused[label] = { want: hops, reason: :kernel, answer: answer }
+          return [Note.new(:warn, "label route #{label} refused: #{answer}", { label: label, answer: answer })]
+        end
+        old = @labels[label]
+        @labels[label] = hops
+        [Note.new(:info, "label route #{label} #{old ? 'changed' : 'added'}", { label: label, old: old, next_hops: hops }.compact)]
+      end
+
+      def overlay(prefix, want)
+        have = @overlays[prefix]
+        @refused.delete(prefix) if want.nil?
+        return [] if have == want
+        return [] if want && @refused.dig(prefix, :want) == want
+
+        @refused.delete(prefix)
+        if want.nil?
+          @overlays.delete(prefix)
+          delete(prefix, have[:metric])
+          return [Note.new(:info, "overlay #{prefix} removed", { prefix: prefix, old: have })]
+        end
+        return add(prefix, want, :added) if have.nil?
+
+        if have[:metric] == want[:metric]
+          # The same key: the IGP's route carries the prefix between the
+          # delete and the add.
+          @overlays.delete(prefix)
+          started = @clock.call
+          delete(prefix, have[:metric])
+          notes = add(prefix, want, :changed, old: have)
+          notes.first.data[:gap] = @clock.call - started
+          notes
+        else
+          # A new key: added before the old one goes, so no gap. The old
+          # goes even when the new is refused.
+          @overlays.delete(prefix)
+          notes = add(prefix, want, :changed, old: have)
+          delete(prefix, have[:metric])
+          notes
+        end
+      end
+
+      # A delete qualified by protocol 193. "No such process" means no
+      # route of ours is at the key: gone already, or another protocol's.
+      def delete(prefix, metric)
+        @netlink.delete_route(prefix: prefix, metric: metric)
+      end
+
+      def add(prefix, want, how, old: nil)
+        answer = @netlink.add_route(prefix: prefix, metric: want[:metric], next_hops: want[:next_hops])
+        data = { prefix: prefix, metric: want[:metric], next_hops: want[:next_hops], old: old }.compact
+        if answer.nil?
+          @overlays[prefix] = want
+          return [Note.new(:info, "overlay #{prefix} #{how}", data)]
+        end
+
+        if answer == :EEXIST
+          protocol = @netlink.route_protocol(prefix: prefix, metric: want[:metric])
+          @refused[prefix] = { want: want, reason: :key_taken, protocol: protocol }
+          return [Note.new(:warn, "overlay #{prefix} not installed: metric #{want[:metric]} is protocol #{protocol}'s",
+                           data.merge(reason: :key_taken, protocol: protocol))]
+        end
+
+        @refused[prefix] = { want: want, reason: :kernel, answer: answer }
+        [Note.new(:warn, "overlay #{prefix} not installed: #{answer}", data.merge(reason: :kernel, answer: answer))]
+      end
+    end
+  end
+end
