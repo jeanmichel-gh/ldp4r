@@ -36,11 +36,19 @@ layout as the design has it:
 
 ```
 ldp4r.rb            the entry point: requires the whole library
+ldp/version.rb      LDP::VERSION
+ldp/codec.rb        LDP::Codec: the field helpers the codec classes share
 ldp/pdu.rb          LDP::PDU: the header of RFC 5036 3.1, then messages
-ldp/message.rb      LDP::Message: the registry of messages (3.5, 3.7)
-ldp/message/        one file per message, and Unknown
-ldp/tlv.rb          LDP::TLV: the registry of TLVs (3.3, 3.8)
-ldp/tlv/            one file per TLV, and Unknown
+ldp/message.rb      LDP::Message: the registry of messages (3.5, 3.7),
+                    and Message::Unknown
+ldp/message/        the messages, one file per group of 3.5:
+                    notification, discovery, session, address, label,
+                    capability
+ldp/tlv.rb          LDP::TLV: the registry of TLVs (3.3, 3.8), and
+                    TLV::Unknown
+ldp/tlv/            the TLVs, one file per group: fec, label,
+                    address_list, loop_detection, status, hello,
+                    session, capability
 ldp/fec.rb          LDP::FEC: the FEC elements (3.4.1, RFC 5918)
 ldp/framer.rb       LDP::Framer: whole PDUs out of a TCP stream
 ldp/validation.rb   LDP::Validation: the receive rules, by finding
@@ -55,7 +63,10 @@ exe/                the programs
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier: programs in one process
-test/interop/       the interop tier: against FRR's ldpd, root
+test/interop/       the interop tier: against FRR's ldpd, root.
+                    lab.rb sets up the namespaces or the container,
+                    peer.rb is a scripted peer on the codec alone,
+                    wire_test.rb the test
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ldpd
 docs/               building-objects.md, then daemon.md, sim.md,
@@ -146,6 +157,19 @@ FRR's `ldpd` is what ldp4r is tested against, in the wire tests, the
 fault matrix and routescope's labs. It does not replace it. Released
 FRR only, never FRR built from master: the runner's Ubuntu package in
 CI, and `quay.io/frrouting/frr:10.7.1` on ospflab.
+
+Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
+
+- Its Hellos set the G flag (0x2000, RFC 6720) and carry a
+  Configuration Sequence Number. Hellos go with TTL 1, the session
+  with TTL 255.
+- Its Initialization asks a keepalive of 180 and a max PDU length of
+  0, and carries the capabilities 0x0506, 0x050B and 0x0603 with U set.
+- It sends no End-of-LIB notification, though both sides announce
+  0x0603.
+- `vtysh` answers before `ldpd` has taken its configuration, and the
+  lines are lost. `test/interop/lab.rb` sends them again until
+  `show running-config` has them.
 
 ## Interop in stages, and receive policies
 
@@ -267,7 +291,7 @@ pull request with its tests.
 
 | Step | Status |
 | --- | --- |
-| 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In progress |
+| 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Session` and `Lsr` on a manual clock | Not started |
 | 3. `Fault` and `Behaviour`, the functional tier | Not started |
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
