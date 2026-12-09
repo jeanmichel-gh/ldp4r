@@ -56,6 +56,8 @@ jobs:
           ls /proc/sys/net/mpls
       - name: The wire test, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/wire_test.rb
+      - name: Session and Lsr against FRR, as root
+        run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/lsr_test.rb
 
   ruby:
     name: ruby ${{ matrix.ruby }}

@@ -56,7 +56,7 @@ ldp/session.rb      LDP::Session: one peer, the state machine of 2.5.4
 ldp/lsr.rb          LDP::Lsr: adjacencies, sessions, the label base
 ldp/fault.rb        LDP::Fault: the catalog of crafted messages
 ldp/behaviour.rb    LDP::Behaviour: peers that misbehave over time
-ldp/runtime/        the clock and the scheduler, as bfd4r's
+ldp/runtime/        the clock (step 2) and the scheduler, as bfd4r's
 ldp/daemon/         ldp4rd and ldp4r-cli
 ldp/sim/            ldp4r-sim
 exe/                the programs
@@ -66,8 +66,10 @@ test/functional/    the functional tier: programs in one process
 test/interop/       the interop tier: against FRR's ldpd, root.
                     lab.rb sets up the namespaces or the container,
                     peer.rb is a scripted peer on the codec alone,
-                    wire_test.rb the test
-test/support/       helpers for the tests
+                    wire_test.rb its test; lsr_driver.rb runs an
+                    LDP::Lsr on sockets, lsr_test.rb its test
+test/support/       helpers for the tests: pcap.rb, and net.rb, Lsrs
+                    joined in memory on a manual clock
 test/fixtures/      captures of FRR's ldpd
 docs/               building-objects.md, then daemon.md, sim.md,
                     capture.md, fault-matrix.md
@@ -174,6 +176,10 @@ Measured from FRR 10.7.1's `ldpd` (test/fixtures/frr-frr.pcap):
   0, and carries the capabilities 0x0506, 0x050B and 0x0603 with U set.
 - It sends no End-of-LIB notification, though both sides announce
   0x0603.
+- Against an `LDP::Lsr` (step 2): it binds our loopback with a label
+  of its own that pops to us, keeps our label for its own loopback
+  (`inUse` 0), and maps its own loopback and the link with implicit
+  null.
 - `vtysh` answers before `ldpd` has taken its configuration, and the
   lines are lost. `test/interop/lab.rb` sends them again until
   `show running-config` has them.
@@ -213,6 +219,7 @@ repository:
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
 sudo env "PATH=$PATH" ruby -I. test/interop/wire_test.rb   # root, FRR's ldpd
+sudo env "PATH=$PATH" ruby -I. test/interop/lsr_test.rb    # root, FRR's ldpd
 ```
 
 The interop tier runs against FRR's `ldpd`, natively in network
@@ -299,7 +306,7 @@ pull request with its tests.
 | Step | Status |
 | --- | --- |
 | 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
-| 2. `Session` and `Lsr` on a manual clock | Not started |
+| 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
 | 3. `Fault` and `Behaviour`, the functional tier | Not started |
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Not started |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Not started |
