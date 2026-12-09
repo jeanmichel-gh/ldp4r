@@ -44,6 +44,16 @@ jobs:
             fi
           done
           sudo grep -E '^(ldpd|zebra) ' /sys/kernel/security/apparmor/profiles || echo "ldpd and zebra not confined"
+      # FRR's MPLS table needs the kernel's MPLS modules, which the
+      # runner does not load. On some kernels they are in modules-extra.
+      - name: Load the kernel's MPLS modules
+        run: |
+          sudo modprobe mpls_router || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe mpls_router
+          }
+          sudo modprobe mpls_iptunnel || true
+          ls /proc/sys/net/mpls
       - name: The wire test, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/wire_test.rb
 
