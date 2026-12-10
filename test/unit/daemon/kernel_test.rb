@@ -325,7 +325,7 @@ class Kernel_Test < Test::Unit::TestCase
   end
 
   # A to B with A's delete refused, then back to A: the route kept at A
-  # is ours, and is what the IGP wants again. It is taken back, B goes,
+  # is ours, and is what the IGP wants again. It is written again, B goes,
   # and a retry changes nothing. Before, A's add met it as another
   # protocol's key, B went, and the retry deleted A: no overlay at all.
   def test_back_to_a_key_kept_after_a_refused_delete
@@ -359,6 +359,42 @@ class Kernel_Test < Test::Unit::TestCase
     @k.apply({}, row(19, B))
     assert_equal({ [P, 19] => [B] }, ours)
   end
+
+# A to B with A's delete refused, then the kernel loses the route kept
+# at A (an interface down takes its routes), then back to A. The
+# writer must not trust what it kept: before, it took A back from its
+# own record, called it installed, and deleted B, so the prefix had no
+# overlay at all, and a retry changed nothing (PR #2's review of
+# 3541c83).
+def test_back_to_a_kept_key_the_kernel_lost
+  @k.apply({}, row(19, A))
+  @nl.refuse(:delete_route, :EPERM)
+  @k.apply({}, row(18, B))
+  @nl.ip.delete([P, 19])
+  @k.apply({}, row(19, A))
+  assert_equal({ [P, 19] => [A] }, ours, 'A written again')
+  assert_equal({ P => { metric: 19, next_hops: [A] } }, @k.installed_overlays)
+  assert_equal 19, @nl.best(P)[:metric]
+  assert_empty @k.stale
+  assert_empty @k.refused
+  @k.retry
+  @k.apply({}, row(19, A))
+  assert_equal({ [P, 19] => [A] }, ours)
+end
+
+# The same, but the IGP's route at A's key is another protocol's by the
+# time A is wanted again: A is shown as key_taken, never as installed.
+def test_back_to_a_kept_key_another_protocol_took
+  @k.apply({}, row(19, A))
+  @nl.refuse(:delete_route, :EPERM)
+  @k.apply({}, row(18, B))
+  @nl.ip.delete([P, 19])
+  @nl.put(P, 19, 187)
+  @k.apply({}, row(19, A))
+  assert_equal({}, ours)
+  assert_equal({}, @k.installed_overlays)
+  assert_equal({ P => { reason: :key_taken, protocol: 187 } }, @k.refused)
+end
 
   # A kept key, the overlay gone meanwhile, then wanted again at A.
   def test_a_kept_key_wanted_again_after_the_overlay_went

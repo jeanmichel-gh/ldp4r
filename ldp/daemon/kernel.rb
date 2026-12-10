@@ -246,25 +246,25 @@ module LDP
       end
 
       # The IGP wants a key whose route of ours was kept after a refused
-      # delete. Its next hops the same: taken back as it is. Others: a
-      # same-key change on it. Then what we had at another key goes.
+      # delete. What was kept is only a record: the kernel may have lost
+      # the route since (an interface down takes its routes), or another
+      # protocol may hold the key. So it is never taken back from the
+      # record. It is written again, a delete qualified by protocol 193
+      # then an exclusive add, as a same-key change: the kernel's answers
+      # say what is there. What we had at another key still carries the
+      # prefix meanwhile, and goes after.
       def take_back(prefix, want, have)
         key = [prefix, want[:metric]]
         kept = @stale.delete(key)
-        if kept[:next_hops] == want[:next_hops]
-          @overlays[prefix] = want
-          notes = [Note.new(:info, "overlay #{prefix} taken back at metric #{want[:metric]}",
-                            { prefix: prefix, metric: want[:metric], next_hops: want[:next_hops], old: have }.compact)]
-        else
-          answer = delete(prefix, want[:metric])
-          if answer && answer != :ESRCH
-            @stale[key] = kept
-            @refused[prefix] = { want: want, reason: :kernel, answer: answer }
-            return [Note.new(:warn, "overlay #{prefix} not changed: #{answer}", { prefix: prefix, answer: answer })]
-          end
-          @overlays.delete(prefix)
-          notes = add(prefix, want, :changed, old: have)
+        answer = delete(prefix, want[:metric])
+        # ESRCH: none of ours at the key any more, so the add decides.
+        if answer && answer != :ESRCH
+          @stale[key] = kept
+          @refused[prefix] = { want: want, reason: :kernel, answer: answer }
+          return [Note.new(:warn, "overlay #{prefix} not changed: #{answer}", { prefix: prefix, answer: answer })]
         end
+        @overlays.delete(prefix)
+        notes = add(prefix, want, :changed, old: have)
         return notes unless have && have[:metric] != want[:metric]
 
         notes + forget_old(prefix, have, delete(prefix, have[:metric]))
