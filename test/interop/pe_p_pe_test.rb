@@ -46,21 +46,30 @@ require 'rbconfig'
 # the other PE), so its VPN route in pe1's VRF A carries ldp4rd's label
 # and its own.
 #
-# Three cases, each under a ping flow from ce1 to ce2 every 10 ms, and
+# Five cases, each under a ping flow from ce1 to ce2 every 10 ms, and
 # after each the stack bgp4rd installed is read again:
 #
 # 1. Withdrawal and recovery: p1, on ordered control, loses its session
 #    with pe2, so withdraws its mapping for pe2 from pe1 (RFC 5036
 #    2.6.1.2); the session comes back, and the mapping with it.
-# 2. The same-metric change: p1's link to pe2 down. pe1's route to pe2
+# 2. The surviving member: the same withdrawal, held by dropping LDP on
+#    p1's link to pe2. pe1's overlay keeps p2 and leaves p1 out
+#    (`unlabelled`), bgp4rd's stack goes by p2, and a flow then loses
+#    nothing. ECMP comes back with p1's label.
+# 3. Both bindings lost: LDP dropped on both of pe1's links. pe1 has no
+#    overlay (`next_hop_unlabelled`), and bgp4rd's VPN route to ce2 is
+#    unresolved and out of VRF A (RFC 4364 section 5): the VPN label
+#    alone would be dropped at p1 or p2. Both come back with the labels.
+# 4. The same-metric change: p1's link to pe2 down. pe1's route to pe2
 #    keeps metric 20 with p2 alone, so ldp4rd deletes its overlay and
 #    adds the new one, the IGP's route carrying pe2 between them.
-# 3. The gap forced: the same, with pe1's ldp4rd held between the delete
+# 5. The gap forced: the same, with pe1's ldp4rd held between the delete
 #    and the add (LDP4R_TEST_GAP_HOLD, docs/daemon.md). The hold is
-#    released only once pe1's VRF A shows bgp4rd's route to ce2 with the
-#    VPN label alone, within GAP_BOUND.
+#    released only once bgp4rd has taken its route to ce2 out of pe1's
+#    VRF A as unresolved, within GAP_BOUND: in the gap the IGP's route to
+#    pe2 goes through a P router with no label.
 #
-# Needs root, iproute2, the vrf, mpls_router and mpls_iptunnel modules,
+# Needs root, iproute2, nft, the vrf, mpls_router and mpls_iptunnel modules,
 # and the checkouts: LDP4R_ISIS_SRC (isis, with datalink-socket and bfd4r
 # beside it) and LDP4R_BGP4R_SRC, by default ../isis and ../bgp4r.
 # Omits itself without them unless LDP4R_REQUIRE_PE_P_PE=1.
@@ -84,14 +93,15 @@ class PePePe_Test < Test::Unit::TestCase
   CE2_NET = '192.168.2.0/24'
   VPN_LABELS = 24_000..24_999
   LDP_LABELS = 25_000..32_999
-  # How long the forced gap may take to show bgp4rd's VPN route with the
-  # VPN label alone: bgp4rd re-reads its transport on the route event of
-  # the overlay's delete.
+  # How long the forced gap may take to show bgp4rd's VPN route
+  # unresolved: bgp4rd re-reads its transport on the route event of the
+  # overlay's delete.
   GAP_BOUND = 15
 
   def self.missing
     return 'needs root, for network namespaces' unless Process.uid.zero?
     return 'needs iproute2' unless system('which ip > /dev/null')
+    return 'needs nft' unless system('which nft > /dev/null')
     return "no isisd in #{ISIS} (LDP4R_ISIS_SRC)" unless File.file?(File.join(ISIS, 'exe', 'isisd'))
     return "no datalink-socket beside #{ISIS}" unless File.directory?(File.join(ISIS, '..', 'datalink-socket', 'lib'))
     return "no bgp4rd in #{BGP4R} (LDP4R_BGP4R_SRC)" unless File.file?(File.join(BGP4R, 'exe', 'bgp4rd'))
@@ -265,7 +275,37 @@ class PePePe_Test < Test::Unit::TestCase
 
   # Transport and VPN label: one of ldp4rd's from p1 or p2, then bgp4rd's.
   def two_labels?(v) = v && v[:labels].size == 2 && LDP_LABELS.cover?(v[:labels][0]) && VPN_LABELS.cover?(v[:labels][1])
-  def vpn_alone?(v) = v && v[:labels].size == 1 && VPN_LABELS.cover?(v[:labels][0])
+
+  # bgp4rd's row in pe1's show.vrf for ce2's subnet: its `error` says why
+  # it is not in the VRF.
+  def vrf_row
+    out = JSON.parse(nsh('pe1', "#{RbConfig.ruby} -I #{BGP4R} #{File.join(BGP4R, 'exe', 'bgp4r-cli')} " \
+                                "-s #{File.join(@dir, 'pe1-bgp4rd.sock')} show.vrf vrf=A"))
+    rows = out.is_a?(Hash) ? (out['rows'] || out['routes'] || out.values.find { _1.is_a?(Array) }) : out
+    Array(rows).find { _1['prefix'] == CE2_NET }
+  end
+
+  # Drops LDP, TCP and UDP port 646, both ways on r's interfaces: hellos
+  # and the session. Undone by allow_ldp.
+  def drop_ldp(r, ifaces)
+    nsh r, 'nft add table inet pepe'
+    nsh r, "nft 'add chain inet pepe in { type filter hook input priority 0; }'"
+    nsh r, "nft 'add chain inet pepe out { type filter hook output priority 0; }'"
+    ifaces.each do |i|
+      %w[dport sport].each do |d|
+        nsh r, "nft add rule inet pepe in iifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+        nsh r, "nft add rule inet pepe out oifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+      end
+    end
+  end
+
+  def unresolved?(row) = row.to_h['installed'] == false && row['error'].to_s.start_with?('unresolved:')
+
+  def allow_ldp(r) = nsh(r, 'nft delete table inet pepe')
+
+  def unlabelled = binding('pe1', PE2).dig('overlay', 'unlabelled') || []
+
+  def ecmp_back? = overlay_hops == %w[10.0.11.2 10.0.12.2] && unlabelled.empty? && two_labels?(vpn_route)
 
   def overlay_hops
     b = binding('pe1', PE2)
@@ -311,6 +351,8 @@ class PePePe_Test < Test::Unit::TestCase
     report('up', after: up, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
 
     withdrawal_and_recovery
+    surviving_member
+    both_bindings_lost
     same_metric_change
     gap_forced
   end
@@ -333,7 +375,56 @@ class PePePe_Test < Test::Unit::TestCase
     assert back, 'both paths labelled again, and bgp4rd\'s stack whole'
   end
 
-  # 2. p1's link to pe2 down: pe1's route to pe2 changes next hops at the
+  # 2. p1 kept from pe2's LDP: on ordered control it withdraws its
+  # mapping for pe2 from pe1, and keeps it withdrawn. pe1 forwards by p2
+  # alone, with the IGP's route still on both; then ECMP again.
+  def surviving_member
+    drop_ldp('p1', %w[pe2])
+    cli('p1', 'clear.neighbor', 'peer=10.255.0.4:0')
+    alone = wait_for(30, 0.1) do
+      overlay_hops == %w[10.0.12.2] && unlabelled == %w[10.0.11.2] && two_labels?(vpn_route) && vpn_route[:gateway] == '10.0.12.2'
+    end
+    held = binding('pe1', PE2)['overlay']
+    # ip names protocol 193 ldp where FRR's rt_protos is installed.
+    igp = JSON.parse(nsh('pe1', "ip -j route show #{PE2}")).reject { %w[193 ldp].include?(_1['protocol'].to_s) }
+              .flat_map { |r| r['nexthops'] ? r['nexthops'].map { _1['gateway'] } : [r['gateway']] }.sort
+    start_flow
+    sleep 3
+    sent, lost = stop_flow
+    via = vpn_route
+    allow_ldp('p1')
+    back = wait_for(60, 0.5) { ecmp_back? }
+    report('surviving member', by_p2_after: alone, overlay: held, igp_next_hops: igp, sent: sent, lost: lost, vpn_route: via,
+                               ecmp_after: back)
+    assert alone, "pe1's overlay by p2 alone, p1 unlabelled, bgp4rd's stack by p2: #{held.inspect} #{via.inspect}"
+    assert_equal %w[10.0.11.2 10.0.12.2], igp, 'the IGP route untouched, on both'
+    assert_operator sent, :>=, 100
+    assert_equal 0, lost, 'the flow by the surviving member loses nothing'
+    assert back, "ECMP again once p1 has its label: #{overlay_hops} #{unlabelled}"
+  end
+
+  # 3. pe1 kept from LDP on both links: no label to pe2 at all, so no
+  # overlay, and bgp4rd's VPN route unresolved, out of VRF A. Then back.
+  def both_bindings_lost
+    drop_ldp('pe1', %w[p1 p2])
+    cli('pe1', 'clear.neighbor', 'peer=10.255.0.2:0')
+    cli('pe1', 'clear.neighbor', 'peer=10.255.0.3:0')
+    gone = wait_for(30, 0.1) { binding('pe1', PE2).dig('overlay', 'installed') != true && vpn_route.nil? }
+    b = binding('pe1', PE2)
+    row = vrf_row
+    route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
+    allow_ldp('pe1')
+    back = wait_for(60, 0.5) { ecmp_back? }
+    report('both bindings lost', unresolved_after: gone, binding: b, vrf_row: row, route_get: route_get, ecmp_after: back)
+    assert gone, "no overlay, and no VPN route in VRF A: #{b.inspect} #{vpn_route.inspect}"
+    assert_equal 'next_hop_unlabelled', b.dig('overlay', 'reason') || b['reason'], "why no overlay: #{b.inspect}"
+    assert row, "bgp4rd's row for #{CE2_NET} in show.vrf"
+    assert unresolved?(row), "bgp4rd says why: #{row.inspect}"
+    assert_match(/no transport label/, row['error'])
+    assert back, 'both paths labelled again, and bgp4rd\'s stack whole'
+  end
+
+  # 4. p1's link to pe2 down: pe1's route to pe2 changes next hops at the
   # same metric, a delete then an add. Then up again.
   def same_metric_change
     start_flow
@@ -352,8 +443,8 @@ class PePePe_Test < Test::Unit::TestCase
     assert wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }, 'both paths again'
   end
 
-  # 3. The same change, held in its gap until bgp4rd's VPN route has the
-  # VPN label alone, then released.
+  # 5. The same change, held in its gap until bgp4rd's VPN route is
+  # unresolved, then released.
   def gap_forced
     release = File.join(hold_dir, 'release')
     held = File.join(hold_dir, 'held')
@@ -365,19 +456,20 @@ class PePePe_Test < Test::Unit::TestCase
     assert holding, 'pe1\'s ldp4rd held in the gap'
     assert_equal PE2, File.read(held).strip
     t_held = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    alone = wait_for(GAP_BOUND, 0.02) { vpn_alone?(vpn_route) }
+    gone = wait_for(GAP_BOUND, 0.02) { vpn_route.nil? && unresolved?(vrf_row) }
     seen = vpn_route
+    row = vrf_row
     route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
-    File.unlink(release) if alone.nil?
-    File.write(release, "go\n") if alone
+    File.unlink(release) if gone.nil?
+    File.write(release, "go\n") if gone
     File.unlink(release) if File.exist?(release)
     t_released = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     restored = wait_for(30) { two_labels?(vpn_route) && overlay_hops == %w[10.0.12.2] }
     sleep 1
     sent, lost = stop_flow
-    report('gap forced', held_after: holding, vpn_label_alone_after: alone, vpn_route_in_gap: seen, route_get_in_gap: route_get,
+    report('gap forced', held_after: holding, unresolved_after: gone, vpn_route_in_gap: seen, vrf_row_in_gap: row, route_get_in_gap: route_get,
                          held_for: (t_released - t_held).round(3), restored_after: restored, sent: sent, lost: lost, vpn_route: vpn_route)
-    assert alone, "within #{GAP_BOUND} s, bgp4rd's VPN route in VRF A with the VPN label alone: #{seen.inspect}"
+    assert gone, "within #{GAP_BOUND} s, bgp4rd's VPN route out of VRF A as unresolved: #{seen.inspect} #{row.inspect}"
     assert restored, 'released: the overlay by p2, and bgp4rd\'s stack whole again'
     link_p1_pe2('up')
     assert wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }, 'both paths again'
