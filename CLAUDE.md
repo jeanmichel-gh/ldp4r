@@ -316,7 +316,10 @@ sudo env "PATH=$PATH" ruby -I. test/interop/pe_p_pe_test.rb  # root, isisd, bgp4
 `LDP4R_BGP4R_SRC`, by default `../isis` and `../bgp4r`. It needs the
 vrf, mpls_router and mpls_iptunnel modules. It holds ldp4rd in a
 same-key overlay change's gap with a test hook,
-`LDP4R_TEST_GAP_HOLD` (docs/daemon.md), never set outside a test.
+`LDP4R_TEST_GAP_HOLD` (docs/daemon.md), never set outside a test. It
+drops LDP with `nft` to hold a withdrawal: on p1's link to pe2 for the
+surviving member, and on both of pe1's links for a VPN route
+unresolved.
 
 `test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
 root: on the loopback, on a high port, Hellos unicast, no socket bound
