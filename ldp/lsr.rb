@@ -662,15 +662,16 @@ module LDP
 
     # Whether we advertise a label for prefix. 2.6.1: independent
     # control as soon as the FEC is known; ordered only as its egress or
-    # once the next hop has given a label. With several next hops we
-    # wait for every one, as an overlay does.
+    # once the next hop has given a label. With several next hops, once
+    # one has: the label route and the overlay forward on the members
+    # with a label (routescope docs/design/ldp.md, amendment 1).
     def advertise?(prefix)
       return true if egress_prefixes.include?(prefix)
       return false unless @routes.key?(prefix) && filtered?(prefix)
       return true if @control == :independent
 
       hops = next_hops(prefix)
-      !hops.empty? && hops.all? { _1[:label] }
+      hops.any? { _1[:label] }
     end
 
     # Bring what we advertise, and what we want in the kernel, in line
@@ -728,8 +729,10 @@ module LDP
       @local.each do |prefix, label|
         next if label == IMPLICIT_NULL
 
-        hops = next_hops(prefix)
-        next if hops.empty? || hops.any? { _1[:label].nil? }
+        # A member with no label is left out, the others kept (routescope
+        # docs/design/ldp.md, amendment 1).
+        hops = next_hops(prefix).select { _1[:label] }
+        next if hops.empty?
 
         routes[label] = { fec: prefix, next_hops: hops.map { |h| { via: h[:via], dev: h[:dev], label: h[:label] == IMPLICIT_NULL ? :pop : h[:label] } } }
       end
@@ -748,15 +751,20 @@ module LDP
       return { installed: false, reason: :not_eligible } unless eligible?(route)
       return { installed: false, reason: :metric_zero } if route.metric.to_i.zero?
 
-      hops = next_hops(route.prefix)
-      missing = hops.reject { _1[:label] }
-      unless missing.empty?
-        return { installed: false, reason: :next_hop_unlabelled, next_hops: missing.map { _1[:via] } }
-      end
-      return { installed: false, reason: :implicit_null } if hops.all? { _1[:label] == IMPLICIT_NULL }
+      all = next_hops(route.prefix)
+      hops, missing = all.partition { _1[:label] }
+      # Amendment 1 (routescope docs/design/ldp.md): a member with no label
+      # is left out and the usable ones kept, a label or implicit null.
+      # None usable: no overlay.
+      return { installed: false, reason: :next_hop_unlabelled, next_hops: missing.map { _1[:via] } } if hops.empty?
+      # All implicit null and none left out: the IGP's route again. With
+      # one left out it is not, since it steers away from that member.
+      return { installed: false, reason: :implicit_null } if missing.empty? && hops.all? { _1[:label] == IMPLICIT_NULL }
 
-      { installed: true, metric: route.metric - 1,
-        next_hops: hops.map { |h| { via: h[:via], dev: h[:dev], weight: h[:weight], label: h[:label] == IMPLICIT_NULL ? nil : h[:label] } } }
+      row = { installed: true, metric: route.metric - 1,
+              next_hops: hops.map { |h| { via: h[:via], dev: h[:dev], weight: h[:weight], label: h[:label] == IMPLICIT_NULL ? nil : h[:label] } } }
+      row[:unlabelled] = missing.map { _1[:via] } unless missing.empty?
+      row
     end
 
     def eligible?(route)
