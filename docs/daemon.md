@@ -111,7 +111,11 @@ out of the kernel. After a crash, the next ldp4rd deletes what protocol
   next hop. It swaps to the next hop's label, or pops when the next hop
   sent implicit null. Inside the block a change is one replace.
 - **An overlay** for each eligible IGP route: the same prefix at the
-  IGP route's metric minus one, with each next hop's label pushed. The
+  IGP route's metric minus one, with each next hop's label pushed. A
+  next hop with no label is left out, and the others carry the prefix;
+  it comes back when its label does (routescope `docs/design/ldp.md`,
+  amendment 1). With no next hop usable, a label or implicit null,
+  there is no overlay. The label route does the same at transit. The
   IGP's own route is never touched. An overlay is never replaced: a
   change at the same metric is a delete qualified by protocol 193, then
   an exclusive add. The IGP's route carries the prefix between them.
@@ -126,7 +130,8 @@ the hook is on, and does nothing else while it waits: keep the hold
 short of the keepalive time. It exists for the PE–P–PE test's forced
 gap (`test/interop/pe_p_pe_test.rb`); a deployment never sets it.
 
-`show.bindings` says why a FEC has no overlay: `not_eligible`,
+`show.bindings` names, in `unlabelled`, the next hops an installed
+overlay has left out. It says why a FEC has no overlay: `not_eligible`,
 `metric_zero`, `next_hop_unlabelled`, `implicit_null`, `key_taken`
 (naming the protocol at that key) or `kernel` (with the kernel's
 answer).

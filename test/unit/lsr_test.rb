@@ -547,12 +547,62 @@ class Lsr_Test < Test::Unit::TestCase
     assert_equal :not_eligible, net.lsrs[:u].overlays.dig('10.0.0.5/32', :reason)
   end
 
-  def test_overlay_next_hop_unlabelled
+  # routescope docs/design/ldp.md, amendment 1: a member with no label
+  # is left out, and the others carry the prefix with their labels.
+  def test_overlay_leaves_out_an_unlabelled_member
     net = overlay_net
     two = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
                 next_hops: [H.new(via: '10.1.0.5', dev: 'e0'), H.new(via: '10.1.0.99', dev: 'e0')])
     net.call(:u) { |l, t| l.update_routes([two], t) }
-    assert_equal({ installed: false, reason: :next_hop_unlabelled, next_hops: ['10.1.0.99'] }, net.lsrs[:u].overlays['10.0.0.9/32'])
+    assert_equal({ installed: true, metric: 29, next_hops: [{ via: '10.1.0.5', dev: 'e0', weight: 1, label: 24_001 }],
+                   unlabelled: ['10.1.0.99'] }, net.lsrs[:u].overlays['10.0.0.9/32'])
+  end
+
+  # The member comes back with its label: ECMP again, nothing left out.
+  def test_overlay_takes_a_member_back_with_its_label
+    net = overlay_net
+    two = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
+                next_hops: [H.new(via: '10.1.0.5', dev: 'e0'), H.new(via: '10.1.0.99', dev: 'e0')])
+    net.call(:u) { |l, t| l.update_routes([two], t) }
+    one = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF, next_hops: [H.new(via: '10.1.0.5', dev: 'e0')])
+    net.call(:u) { |l, t| l.update_routes([one], t) }
+    assert_equal({ installed: true, metric: 29, next_hops: [{ via: '10.1.0.5', dev: 'e0', weight: 1, label: 24_001 }] },
+                 net.lsrs[:u].overlays['10.0.0.9/32'])
+  end
+
+  # No member with a label or implicit null: no overlay, as before.
+  def test_overlay_next_hop_unlabelled
+    net = overlay_net
+    none = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
+                 next_hops: [H.new(via: '10.1.0.98', dev: 'e0'), H.new(via: '10.1.0.99', dev: 'e0')])
+    net.call(:u) { |l, t| l.update_routes([none], t) }
+    assert_equal({ installed: false, reason: :next_hop_unlabelled, next_hops: ['10.1.0.98', '10.1.0.99'] },
+                 net.lsrs[:u].overlays['10.0.0.9/32'])
+  end
+
+  # The members left are all implicit null, one left out: the overlay is
+  # installed, with no label, since it steers away from the unlabelled
+  # member and so is not the IGP's route.
+  def test_overlay_of_implicit_null_with_a_member_left_out
+    net = overlay_net
+    m = net.lsrs[:m]
+    two = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
+                next_hops: [H.new(via: '10.2.0.9', dev: 'e1'), H.new(via: '10.2.0.99', dev: 'e1')])
+    net.call(:m) { |l, t| l.update_routes([two, route('10.0.0.1/32', '10.1.0.1', 'e0')], t) }
+    assert_equal({ installed: true, metric: 29, next_hops: [{ via: '10.2.0.9', dev: 'e1', weight: 1, label: nil }],
+                   unlabelled: ['10.2.0.99'] }, m.overlays['10.0.0.9/32'])
+  end
+
+  # At transit too: the label route swaps or pops on the usable members,
+  # and a member with no label is left out.
+  def test_label_route_leaves_out_an_unlabelled_member
+    net = overlay_net
+    m = net.lsrs[:m]
+    label = m_label(net)
+    two = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
+                next_hops: [H.new(via: '10.2.0.9', dev: 'e1'), H.new(via: '10.2.0.99', dev: 'e1')])
+    net.call(:m) { |l, t| l.update_routes([two, route('10.0.0.1/32', '10.1.0.1', 'e0')], t) }
+    assert_equal [{ via: '10.2.0.9', dev: 'e1', label: :pop }], m.label_routes.dig(label, :next_hops)
   end
 
   def test_overlay_implicit_null
