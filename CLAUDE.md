@@ -77,6 +77,9 @@ ldp/sim/            ldp4r-sim: injector.rb, the peer and what it
                     bfd4r-sim's; config.rb, the file; server.rb, the
                     program
 exe/                the programs: ldp4rd, ldp4r-cli, ldp4r, ldp4r-sim
+Dockerfile          the images routescope builds: ldp4r (ldp4rd, ldp4r-cli,
+                    ldp4r-sim), its capture target ldp4r-capture, and
+                    a test target that runs the unit tier
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier, in one process on a manual
@@ -409,13 +412,13 @@ pull request with its tests.
 
 | Step | Status |
 | --- | --- |
-| 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
-| 2. `Session` and `Lsr` on a manual clock | Built on `claude/session`; its pull request waits for #1 |
-| 3. `Fault` and `Behaviour`, the functional tier | Built on `claude/fault`; its pull request waits for step 2's |
-| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | In parts, on `claude/daemon-core`. 4a, the file, events, the kernel writer and the core on a manual clock: built. 4b, netlink, the sockets, the API, `ldp4r-cli`, `ldp4rd` and the wire test: built; `config.*` is not. 4c, `ldp4r capture`: built, on `claude/capture` |
-| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Built on `claude/sim`; its pull request waits for step 4's |
-| 6. MD5 and GTSM, then targeted sessions | MD5 and GTSM built on `claude/auth`; targeted sessions built on `claude/targeted` |
-| 7. routescope: the integration, then its views | Not started |
+| 1. The codec: PDU, messages, TLVs, FEC elements, TCP framing, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Merged, #1 |
+| 2. `Session` and `Lsr` on a manual clock | Merged, #2 |
+| 3. `Fault` and `Behaviour`, the functional tier | Merged, #2 |
+| 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Merged, #2 |
+| 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Merged, #2 |
+| 6. MD5 and GTSM, then targeted sessions | Merged, #2 |
+| 7. routescope: the integration, then its views | The image for it, `Dockerfile`; the integration in routescope, on its `claude/ldp-integration` |
 | 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
 | 9. FRR's column of the fault matrix, and the behaviours against it | Not started |
 

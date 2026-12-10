@@ -9,3 +9,23 @@ routescope's packet pane.
 IPv4 first. The design is routescope's `docs/design/ldp.md`, approved
 2026-12-08. It is built to routescope's
 `docs/design/protocol-conventions.md`.
+
+## The image
+
+`Dockerfile` builds the images routescope's labs run: `ldp4r`, with
+`ldp4rd`, `ldp4r-cli` and `ldp4r-sim`, and its `capture` target,
+`ldp4r-capture`. Its `test` target runs the unit tier.
+
+```sh
+docker build -t ldp4r .
+docker build --target capture -t ldp4r-capture .
+docker build --target test .
+```
+
+ldp4rd runs in the network namespace of the router it labels, with
+`CAP_NET_ADMIN` for its label routes:
+
+```sh
+docker run --rm --network container:NODE --cap-add NET_ADMIN --cap-add NET_RAW \
+  -v $PWD/ldp4rd.yml:/etc/ldp4r/ldp4rd.yml ldp4r
+```
