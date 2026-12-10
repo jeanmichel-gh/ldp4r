@@ -21,6 +21,8 @@
 #++
 
 require 'test/unit'
+require 'tmpdir'
+require 'timeout'
 require 'ldp4r'
 require 'ldp/daemon/kernel'
 require_relative '../../support/fake_netlink'
@@ -82,6 +84,47 @@ class Kernel_Test < Test::Unit::TestCase
     assert_equal({ [P, 19] => [A, B] }, ours)
     assert_in_delta 0.002, notes.first.data[:gap]
     assert_equal({ metric: 19, next_hops: [A] }, notes.first.data[:old])
+  end
+
+  # The test hook runs in the gap: after the delete, before the add,
+  # with the IGP's route carrying the prefix. Without it, nothing
+  # changes (test_same_key_is_a_delete_then_an_add).
+  def test_the_gap_hook_runs_between_the_delete_and_the_add
+    calls = []
+    @k = Kernel.new(netlink: @nl, block: 24_000..31_999, clock: -> { @t },
+                    gap_hook: lambda { |prefix|
+                      calls << [prefix, ops.dup, @nl.best(P)[:protocol]]
+                      @t += 0.5
+                    })
+    @k.apply({}, row(19, A))
+    assert_empty calls, 'no hook on a first add'
+    @nl.log.clear
+    notes = @k.apply({}, row(19, A, B))
+    assert_equal [[P, %i[delete_route], OSPF]], calls
+    assert_equal %i[delete_route add_route], ops
+    assert_in_delta 0.5, notes.first.data[:gap]
+    @nl.log.clear
+    @k.apply({}, row(18, A))
+    assert_equal 1, calls.size, 'no hook on a new key'
+  end
+
+  # GapHold, the hook ldp4rd takes from LDP4R_TEST_GAP_HOLD: it writes
+  # held with the prefix, waits for a writer on the FIFO release, then
+  # removes held.
+  def test_gap_hold
+    assert_nil Kernel::GapHold.from_env({})
+    assert_nil Kernel::GapHold.from_env({ 'LDP4R_TEST_GAP_HOLD' => '' })
+    Dir.mktmpdir do |dir|
+      File.mkfifo(File.join(dir, 'release'))
+      hold = Kernel::GapHold.from_env({ 'LDP4R_TEST_GAP_HOLD' => dir })
+      t = Thread.new { hold.call(P) }
+      Timeout.timeout(5) { Thread.pass until File.exist?(File.join(dir, 'held')) }
+      assert_equal "#{P}\n", File.read(File.join(dir, 'held'))
+      assert t.alive?, 'held until released'
+      File.write(File.join(dir, 'release'), "go\n")
+      assert t.join(5), 'released'
+      assert_false File.exist?(File.join(dir, 'held'))
+    end
   end
 
   # The metric changes: an exclusive add at the new key, then the old

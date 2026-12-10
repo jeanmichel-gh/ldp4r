@@ -98,7 +98,9 @@ module LDP
           return 1
         end
         netlink = Netlink.new
-        core = Core.new(config: config, netlink: netlink, clock: Runtime::MonotonicClock.new)
+        hold = Kernel::GapHold.from_env(env)
+        logger.warn("test hook: overlay changes held in #{env[Kernel::GapHold::ENV_NAME]}") if hold
+        core = Core.new(config: config, netlink: netlink, clock: Runtime::MonotonicClock.new, gap_hook: hold)
         logs = log_events(core.events, logger)
         runner = nil
         io = Io.new(interfaces: config.interfaces, transport_address: config.transport_address,

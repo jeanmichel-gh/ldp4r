@@ -55,11 +55,12 @@ module LDP
 
       attr_reader :config, :lsr, :kernel, :events, :clock
 
-      def initialize(config:, netlink:, clock:, events: nil)
+      # gap_hook: Kernel's test hook (Kernel::GapHold), nil but in tests.
+      def initialize(config:, netlink:, clock:, events: nil, gap_hook: nil)
         @config = config
         @clock = clock
         @lsr = Lsr.new(**config.lsr_options)
-        @kernel = Kernel.new(netlink: netlink, block: config.labels, clock: -> { clock.now })
+        @kernel = Kernel.new(netlink: netlink, block: config.labels, clock: -> { clock.now }, gap_hook: gap_hook)
         @events = events || Events.new(clock: -> { clock.wall })
       end
 
