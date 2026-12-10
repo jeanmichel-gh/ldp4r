@@ -70,7 +70,7 @@ jobs:
       - name: Targeted sessions with FRR, as root
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/targeted_test.rb
       - name: The fault matrix, ldp4r-sim against ldp4rd, as root
-        # Our receiver's column, required. FRR's is step 9.
+        # Our receiver's column, required. FRR's is frr-behaviour.yml.
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/fault_matrix_test.rb
 
   # The PE-P-PE acceptance (routescope docs/design/ldp.md, Tests): bgp4rd's

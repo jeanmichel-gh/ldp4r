@@ -1,0 +1,70 @@
+name: frr-behaviour
+
+# FRR's behaviour, stage 4 of routescope's protocol-conventions.md
+# amendment 1 (docs/design/ldp.md's step 9): FRR's ldpd as the router
+# under test, its column of the fault matrix and the behaviours.
+#
+# Not on every pull request, as isis and ospfv2 run FRR as the PLR:
+# - it measures FRR, not ldp4rd, so a change moves it only through the
+#   catalog, the behaviours, the sim or the lab, the paths below;
+# - it records, and holds nothing: a cell that differs from the RFC is
+#   in bold, not a failure; it fails only when the lab cannot be set
+#   up, or a reason FRR's column gives for not running an entry no
+#   longer holds;
+# - it takes about 12 minutes, nak_init watching FRR's retries for 4.
+# So: Mondays at 05:00 UTC, on demand, and on a pull request that
+# touches those paths.
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ldp/fault.rb
+      - ldp/behaviour.rb
+      - ldp/sim/**
+      - test/interop/lab.rb
+      - test/interop/fault_matrix.rb
+      - test/interop/fault_matrix_frr_test.rb
+      - .github/workflows/frr-behaviour.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  frr:
+    name: FRR's column and the behaviours (root, FRR 10.7.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # A released FRR, by tag; the digest is printed below (rule 5).
+      LDP4R_FRR_IMAGE: quay.io/frrouting/frr:10.7.1
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: FRR that ran
+        run: |
+          docker pull -q "$LDP4R_FRR_IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$LDP4R_FRR_IMAGE"
+      - name: Load the kernel's MPLS modules
+        run: |
+          sudo modprobe mpls_router || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe mpls_router
+          }
+          sudo modprobe mpls_iptunnel || true
+          ls /proc/sys/net/mpls
+      - name: FRR's column and the behaviours, as root
+        run: >-
+          sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 LDP4R_MATRIX_DOC=1 LDP4R_FRR_IMAGE="$LDP4R_FRR_IMAGE"
+          bundle exec ruby -I. test/interop/fault_matrix_frr_test.rb
+      # What this runner measured, to compare with docs/fault-matrix.md.
+      - name: The matrix this run rendered
+        if: always()
+        run: git diff --stat docs/ ; cat docs/fault-matrix.md >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,78 @@
+{
+  "frr": {
+    "date": "2026-12-10",
+    "kernel": "7.0.0-43-generic",
+    "versions": "quay.io/frrouting/frr:10.7.1 quay.io/frrouting/frr@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2, FRRouting 10.7.1_git (frr) on Linux(7.0.0-43-generic); ldp4r 0.1.0, Ruby 3.3.8",
+    "cells": {
+      "bad_version": "bad_protocol_version (fatal); session closed",
+      "bad_pdu_length": "keepalive_timer_expired (fatal); session closed, a new one up after",
+      "bad_ldp_identifier": "bad_ldp_identifier (fatal); session closed",
+      "bad_message_length": "bad_message_length (fatal); session closed",
+      "bad_tlv_length": "bad_tlv_length (fatal); session closed",
+      "malformed_tlv": "no Notification; session kept",
+      "unknown_tlv": "unknown_tlv; session kept; state changed",
+      "unknown_message": "unknown_message_type; session kept; state unchanged",
+      "missing_parameter": "no Notification; session kept; state changed",
+      "no_hello": "session_rejected_no_hello (fatal); its connection closed; the adjacent session kept",
+      "bad_keepalive_time": "session_rejected_bad_keepalive_time (fatal); session closed",
+      "on_demand_proposed": "no Notification; session kept",
+      "advertisement_mode": "not run: FRR 10.7.1 has no setting for Downstream on Demand under mpls ldp",
+      "max_pdu_length": "no Notification; session closed",
+      "out_of_state": "shutdown (fatal); session closed",
+      "pvlim_without_loop_detection": "no Notification; session kept",
+      "wildcard_not_alone": "malformed_tlv_value (fatal); session closed",
+      "several_fec_elements": "malformed_tlv_value (fatal); session closed",
+      "unknown_fec": "bad_tlv_length (fatal); session closed, a new one up after; state changed",
+      "unsupported_family": "no Notification; session kept; state unchanged",
+      "two_transport_addresses": "shutdown (fatal); session closed, a new one up after; uses neither, its adjacency on 10.88.0.19 and no connection opened",
+      "end_of_lib_unasked": "not run: FRR announces Unrecognized Notification (0x0603) in its Initialization",
+      "gtsm_ttl": "taken: 1 KeepAlive read; session kept",
+      "hello_without_password": "adjacency made; session up"
+    }
+  },
+  "behaviours": {
+    "date": "2026-12-10",
+    "kernel": "7.0.0-43-generic",
+    "versions": "quay.io/frrouting/frr:10.7.1 quay.io/frrouting/frr@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2, FRRouting 10.7.1_git (frr) on Linux(7.0.0-43-generic); ldp4r 0.1.0, Ruby 3.3.8",
+    "rows": {
+      "silent_hellos": "adjacency gone after 13.5 s, session after 13.6 s; FRR sent hold_timer_expired (fatal)",
+      "silent_session": "session closed after 13.3 s; adjacency kept; FRR sent keepalive_timer_expired (fatal)",
+      "nak_init": "6 Initializations in 240 s; the gaps between them 5.0, 15.0, 30.1, 59.9, 120.0 s",
+      "label_churn": "8 Withdraws and 6 Mappings read in 12 s, 8 Releases sent; its bindings from the sim changed 6 times (1 to 3 rows); session kept; FRR sent no Notification",
+      "wrong_label": "kept, remote label 31999, in use 0 after 1.3 s; not used: its label route goes elsewhere; FRR sent no Notification",
+      "address_withdraw": "its label route for 10.0.0.77/32 with our label gone after 0.2 s; binding kept, in use 0; session kept; FRR sent no Notification",
+      "no_end_of_lib": "Operational after 2.4 s; our label in its label route after 2.6 s; FRR sent no End-of-LIB; FRR sent no Notification"
+    }
+  },
+  "ldp4rd": {
+    "date": "2026-12-10",
+    "kernel": "7.0.0-43-generic",
+    "versions": "ldp4r 0.1.0, Ruby 3.3.8",
+    "cells": {
+      "bad_version": "bad_protocol_version (fatal); session closed",
+      "bad_pdu_length": "bad_pdu_length (fatal); session closed",
+      "bad_ldp_identifier": "bad_ldp_identifier (fatal); session closed",
+      "bad_message_length": "bad_message_length (fatal); session closed",
+      "bad_tlv_length": "bad_tlv_length (fatal); session closed",
+      "malformed_tlv": "malformed_tlv_value (fatal); session closed",
+      "unknown_tlv": "unknown_tlv; session kept; state unchanged",
+      "unknown_message": "unknown_message_type; session kept; state unchanged",
+      "missing_parameter": "missing_message_parameters; session kept; state unchanged",
+      "no_hello": "session_rejected_no_hello (fatal); its connection closed; the adjacent session kept",
+      "bad_keepalive_time": "session_rejected_bad_keepalive_time (fatal); session closed",
+      "on_demand_proposed": "end_of_lib; session kept",
+      "advertisement_mode": "not run: ldp4rd accepts the mode the 3.5.3 rule picks, always",
+      "max_pdu_length": "not run: ldp4rd accepts every Max PDU Length",
+      "out_of_state": "shutdown (fatal); session closed",
+      "pvlim_without_loop_detection": "end_of_lib; session kept",
+      "wildcard_not_alone": "no Notification; session kept",
+      "several_fec_elements": "no Notification; session kept",
+      "unknown_fec": "unknown_fec; session kept; state unchanged",
+      "unsupported_family": "unsupported_address_family; session kept; state unchanged",
+      "two_transport_addresses": "no Notification; session kept; uses 10.0.0.2",
+      "end_of_lib_unasked": "not run: ldp4rd always announces Unrecognized Notification",
+      "gtsm_ttl": "dropped (TCPMinTTLDrop +6); session kept",
+      "hello_without_password": "ignored: no adjacency, no session"
+    }
+  }
+}

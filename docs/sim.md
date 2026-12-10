@@ -142,4 +142,6 @@ on well behaved.
   unprivileged, on the loopback. The receiving LSR's octets are compared
   with what was asked.
 - `test/interop/fault_matrix_test.rb`: the fault matrix against ldp4rd,
-  as root, written to `docs/fault-matrix.md`.
+  as root, written to `docs/fault-matrix.json` and `.md`.
+- `test/interop/fault_matrix_frr_test.rb`: FRR's column, and each
+  behaviour against FRR's ldpd, as root, written to the same.
