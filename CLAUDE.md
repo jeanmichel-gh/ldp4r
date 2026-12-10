@@ -94,7 +94,9 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     kernel; daemon_test.rb, ldp4rd against FRR;
                     capture_test.rb, ldp4r capture on a live session;
                     fault_matrix_test.rb, ldp4r-sim against ldp4rd,
-                    which writes docs/fault-matrix.md, rendered by
+                    and fault_matrix_frr_test.rb, against FRR's ldpd
+                    with the behaviours, each writing its column into
+                    docs/fault-matrix.json, rendered by
                     fault_matrix.rb; auth_test.rb, MD5 and GTSM with
                     FRR, read off the wire; targeted_test.rb, targeted
                     sessions with FRR, each side targeting;
@@ -109,7 +111,8 @@ test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     sim_net.rb, ldp4r-sim's injector beside an Lsr
 test/fixtures/      captures of FRR's ldpd
 docs/               building-objects.md, daemon.md, capture.md,
-                    sim.md; fault-matrix.md, generated
+                    sim.md; fault-matrix.md, generated from
+                    fault-matrix.json
 ```
 
 ## Conventions
@@ -283,9 +286,10 @@ repository:
   that claim: a packet across a chain with ldp4rd and FRR on the path.
 - **FRR's behaviour last.** FRR as the router under test, and the
   fault matrix's FRR column, run as the design's step 9, after the
-  gate. The matrix marks each peer column run, deferred or skipped; our
-  own receiver's column is required. What this finds in FRR is
-  recorded, not chased.
+  gate. Our own receiver's column is required; FRR's runs in
+  `.github/workflows/frr-behaviour.yml`, on Mondays, on demand and on a
+  pull request that touches the catalog, the behaviours, the sim or the
+  lab. What this finds in FRR is recorded, not chased.
 - **What ran is recorded**: each CI job prints the version of native
   FRR, and the digest of each FRR image it pulls. Images stay named by
   tag.
@@ -306,6 +310,7 @@ sudo env "PATH=$PATH" ruby -I. test/interop/kernel_test.rb # root, the kernel's 
 sudo env "PATH=$PATH" ruby -I. test/interop/daemon_test.rb # root, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/fault_matrix_test.rb # root, the kernel's MPLS, ldp4rd, ldp4r-sim
+sudo env "PATH=$PATH" LDP4R_FRR_IMAGE=quay.io/frrouting/frr:10.7.1 ruby -I. test/interop/fault_matrix_frr_test.rb # root, FRR's ldpd, ldp4r-sim; about 10 minutes
 sudo env "PATH=$PATH" ruby -I. test/interop/auth_test.rb   # root, tcpdump, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/targeted_test.rb # root, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/pe_p_pe_test.rb  # root, isisd, bgp4rd, ldp4rd
@@ -338,12 +343,17 @@ profile; changing it needs the owner's word, so use the image there.
   changes nothing else: the test compares bindings, labels, label
   routes, overlays and peer addresses before and after. The fault
   matrix against `ldp4rd` checks the same, on its kernel routes too.
-- **The fault matrix** (`docs/fault-matrix.md`) is generated: run
-  `test/interop/fault_matrix_test.rb` as root with `LDP4R_MATRIX_DOC`
-  set, never edit it by hand. Our receiver's column is required, and
-  the test fails where `ldp4rd` differs from the RFC. FRR's column is
-  deferred to step 9. `test/unit/docs/fault_matrix_test.rb` holds the
-  document to the catalog.
+- **The fault matrix** (`docs/fault-matrix.md`) is generated from
+  `docs/fault-matrix.json`: run a column's test as root with
+  `LDP4R_MATRIX_DOC` set, never edit either by hand. Our receiver's
+  column is required, and its test fails where `ldp4rd` differs from
+  the RFC. FRR's column and the behaviours against FRR
+  (`fault_matrix_frr_test.rb`, a released FRR) record what FRR does and
+  hold it to nothing; the test fails only when the lab cannot be set
+  up, or a reason in `FaultMatrix::NOT_RUN[:frr]` no longer holds.
+  `LDP4R_MATRIX_ONLY=a,b` runs some of FRR's entries, and writes
+  nothing. `test/unit/docs/fault_matrix_test.rb` holds the document to
+  the catalog and to the JSON.
 - The functional tier sends each Fault to our Lsr. An entry our
   receiver cannot be set up to meet yet is named in
   `test/functional/faults_test.rb`'s `NOT_REACHED`, with the reason.
@@ -433,7 +443,7 @@ pull request with its tests.
 | 6. MD5 and GTSM, then targeted sessions | Merged, #2 |
 | 7. routescope: the integration, then its views | The image for it, `Dockerfile`; the integration in routescope, on its `claude/ldp-integration` |
 | 8. ldp-lab and ldp-frr; the PE–P–PE test | The labs in routescope, on its `claude/ldp-labs`; the PE–P–PE test and its gap hook on `claude/ldp-pe-p-pe` |
-| 9. FRR's column of the fault matrix, and the behaviours against it | Not started |
+| 9. FRR's column of the fault matrix, and the behaviours against it | On `claude/ldp-frr-matrix` |
 
 Later, each with its own design: the L3VPN over LDP lab; SR and LDP,
 coexistence then interworking (RFC 8661); LDP-IGP synchronization

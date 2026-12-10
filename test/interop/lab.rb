@@ -109,14 +109,17 @@ class Lab
   # (BEYOND_IF, BEYOND_VIA), so it binds a label of its own for each.
   # +ldp_interfaces+: FRR's interfaces with LDP, when not the default;
   # [] for Extended Discovery only.
-  def start(ours:, routes: [], beyond: [], ldp_interfaces: nil)
+  # +frr_lsr+: FRR's LSR ID, when FRR_LSR would collide with an address
+  # a test sends (the fault catalog's 10.0.0.2).
+  def start(ours:, routes: [], beyond: [], ldp_interfaces: nil, frr_lsr: FRR_LSR)
+    @frr_lsr = frr_lsr
     cleanup
     sh "ip netns add #{@ours_ns}"
     sh "ip -n #{@ours_ns} link set lo up"
     if Lab.image then start_container else start_native end
     sh "ip -n #{@ours_ns} addr add #{ours}/#{PREFIX} dev #{IF}"
     sh "ip -n #{@ours_ns} link set #{IF} up"
-    frr_sh "ip link set lo up; ip addr add #{FRR_LSR}/32 dev lo; ip addr add #{FRR_ADDR}/#{PREFIX} dev #{IF}; ip link set #{IF} up"
+    frr_sh "ip link set lo up; ip addr add #{@frr_lsr}/32 dev lo; ip addr add #{FRR_ADDR}/#{PREFIX} dev #{IF}; ip link set #{IF} up"
     frr_sh 'sysctl -qw net.mpls.platform_labels=100000'
     routes.each { frr_sh "ip route add #{_1} via #{ours} dev #{IF}" }
     unless beyond.empty?
@@ -253,7 +256,7 @@ class Lab
   # as an egress would, and a label of its own once LDP runs there
   # (measured, step 4b).
   def configure_ldp(interfaces)
-    lines = ['configure terminal', 'mpls ldp', "router-id #{FRR_LSR}", 'address-family ipv4',
+    lines = ['configure terminal', 'mpls ldp', "router-id #{@frr_lsr}", 'address-family ipv4',
              "discovery transport-address #{FRR_ADDR}", *interfaces.map { "interface #{_1}" }, 'end']
     # vtysh answers before ldpd has its configuration channel, and the
     # lines are then lost without a word (measured on FRR 10.7.1). So

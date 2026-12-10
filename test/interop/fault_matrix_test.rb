@@ -31,9 +31,10 @@ require_relative 'fault_matrix'
 # Our receiver's column of the fault matrix: ldp4r-sim sends each entry
 # of LDP::Fault's catalog to ldp4rd, and ldp4rd is held to what the RFC
 # expects. Root: two network namespaces and the kernel's MPLS. FRR is
-# not needed; its column is deferred to the design's step 9.
+# not needed; its column is test/interop/fault_matrix_frr_test.rb.
 #
-# With LDP4R_MATRIX_DOC set, shutdown writes docs/fault-matrix.md.
+# With LDP4R_MATRIX_DOC set, shutdown writes this column into
+# docs/fault-matrix.json and renders docs/fault-matrix.md again.
 class FaultMatrix_Test < Test::Unit::TestCase
   ROOT = File.expand_path('../..', __dir__)
   EXE = File.join(ROOT, 'exe')
@@ -58,11 +59,10 @@ class FaultMatrix_Test < Test::Unit::TestCase
   end
 
   def self.shutdown
-    path = ENV['LDP4R_MATRIX_DOC']
-    return unless path && rows && rows.all? { _1.key?(:ldp4rd) }
+    return unless ENV['LDP4R_MATRIX_DOC'] && rows && rows.all? { _1.key?(:ldp4rd) }
 
-    File.write(path, FaultMatrix.render(rows, versions: versions, date: Time.now.utc.strftime('%F'),
-                                              kernel: `uname -r`.strip))
+    FaultMatrix.save(:ldp4rd, { 'date' => Time.now.utc.strftime('%F'), 'kernel' => `uname -r`.strip,
+                                'versions' => versions, 'cells' => rows.to_h { [_1[:name].to_s, _1[:ldp4rd]] } })
   end
 
   def setup
@@ -80,9 +80,10 @@ class FaultMatrix_Test < Test::Unit::TestCase
     start_lab
     self.class.versions = "ldp4r #{LDP::VERSION}, Ruby #{RUBY_VERSION}"
     puts "\n#{self.class.versions}"
-    rows = LDP::Fault.catalog.map { |e| e.except(:build).merge(frr: FaultMatrix::DEFERRED) }
+    rows = LDP::Fault.catalog.map { |e| e.except(:build) }
+    not_run = FaultMatrix::NOT_RUN[:ldp4rd]
     rows.each do |r|
-      r[:ldp4rd] = if FaultMatrix::NOT_RUN.key?(r[:name]) then "not run: #{FaultMatrix::NOT_RUN[r[:name]]}"
+      r[:ldp4rd] = if not_run.key?(r[:name]) then "not run: #{not_run[r[:name]]}"
                    else measure(r)
                    end
       puts "#{r[:name]}: #{r[:ldp4rd]}"
@@ -105,6 +106,9 @@ class FaultMatrix_Test < Test::Unit::TestCase
     fresh_peer
     before = state
     seen = sim('/api/received')['notifications'].size
+    # Counted before the fault goes: a KeepAlive read at once must count.
+    drops = min_ttl_drops
+    keepalives = received_keepalives
     a = sim('/api/fault', 'case' => e[:name].to_s)
     notes = -> { sim('/api/received')['notifications'].drop(seen) }
     case e[:action]
@@ -125,8 +129,6 @@ class FaultMatrix_Test < Test::Unit::TestCase
       puts "  #{e[:name]} changed #{diff.join(', ')}: #{before.slice(*diff)} -> #{after.slice(*diff)}" unless diff.empty?
       FaultMatrix.outcome(notes: notes.call, operational: operational?, unchanged: diff.empty?)
     when :drop
-      drops = min_ttl_drops
-      keepalives = received_keepalives
       # Within the 3 s the TTL holds; after, the retransmission at 255
       # gets through.
       sleep 2
