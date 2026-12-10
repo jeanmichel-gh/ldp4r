@@ -331,8 +331,9 @@ module LDP
       # with the prefix after its delete, then blocks opening the FIFO
       # DIR/release until the test writes to it, before its add. So a test
       # sees the gap open as long as it needs, every time, with no sleep
-      # (routescope docs/design/ldp.md, Tests, "the gap forced"). The test
-      # makes the FIFO; each change waits on it again.
+      # (routescope docs/design/ldp.md, Tests, "the gap forced"). The FIFO
+      # arms it: the test makes it to hold the next change, and removes it
+      # to let changes through; with no FIFO the hook does nothing.
       class GapHold
         ENV_NAME = 'LDP4R_TEST_GAP_HOLD'
 
@@ -347,6 +348,8 @@ module LDP
         end
 
         def call(prefix)
+          return unless File.pipe?(File.join(@dir, 'release'))
+
           File.write(File.join(@dir, 'held.tmp'), "#{prefix}\n")
           File.rename(File.join(@dir, 'held.tmp'), File.join(@dir, 'held'))
           # Opening a FIFO for reading blocks until a writer opens it.

@@ -108,15 +108,17 @@ class Kernel_Test < Test::Unit::TestCase
     assert_equal 1, calls.size, 'no hook on a new key'
   end
 
-  # GapHold, the hook ldp4rd takes from LDP4R_TEST_GAP_HOLD: it writes
-  # held with the prefix, waits for a writer on the FIFO release, then
-  # removes held.
+  # GapHold, the hook ldp4rd takes from LDP4R_TEST_GAP_HOLD: armed by
+  # the FIFO release, it writes held with the prefix, waits for a writer
+  # on the FIFO, then removes held.
   def test_gap_hold
     assert_nil Kernel::GapHold.from_env({})
     assert_nil Kernel::GapHold.from_env({ 'LDP4R_TEST_GAP_HOLD' => '' })
     Dir.mktmpdir do |dir|
-      File.mkfifo(File.join(dir, 'release'))
       hold = Kernel::GapHold.from_env({ 'LDP4R_TEST_GAP_HOLD' => dir })
+      Timeout.timeout(5) { hold.call(P) }
+      assert_false File.exist?(File.join(dir, 'held')), 'no FIFO: not armed, nothing held'
+      File.mkfifo(File.join(dir, 'release'))
       t = Thread.new { hold.call(P) }
       Timeout.timeout(5) { Thread.pass until File.exist?(File.join(dir, 'held')) }
       assert_equal "#{P}\n", File.read(File.join(dir, 'held'))
