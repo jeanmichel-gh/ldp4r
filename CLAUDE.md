@@ -97,7 +97,9 @@ test/interop/       the interop tier: against FRR's ldpd, root.
                     which writes docs/fault-matrix.md, rendered by
                     fault_matrix.rb; auth_test.rb, MD5 and GTSM with
                     FRR, read off the wire; targeted_test.rb, targeted
-                    sessions with FRR, each side targeting
+                    sessions with FRR, each side targeting;
+                    pe_p_pe_test.rb, the L3VPN acceptance: bgp4rd's
+                    VPN stack over ldp4rd, isisd on every router
 test/support/       helpers for the tests: pcap.rb; net.rb, Lsrs
                     joined in memory on a manual clock; handshake.rb;
                     fake_netlink.rb, a kernel's routes in memory that
@@ -306,7 +308,15 @@ sudo env "PATH=$PATH" ruby -I. test/interop/capture_test.rb # root, tcpdump, FRR
 sudo env "PATH=$PATH" ruby -I. test/interop/fault_matrix_test.rb # root, the kernel's MPLS, ldp4rd, ldp4r-sim
 sudo env "PATH=$PATH" ruby -I. test/interop/auth_test.rb   # root, tcpdump, FRR's ldpd, ldp4rd
 sudo env "PATH=$PATH" ruby -I. test/interop/targeted_test.rb # root, FRR's ldpd, ldp4rd
+sudo env "PATH=$PATH" ruby -I. test/interop/pe_p_pe_test.rb  # root, isisd, bgp4rd, ldp4rd
 ```
+
+`pe_p_pe_test.rb` runs isisd and bgp4rd from their checkouts:
+`LDP4R_ISIS_SRC` (isis, with datalink-socket and bfd4r beside it) and
+`LDP4R_BGP4R_SRC`, by default `../isis` and `../bgp4r`. It needs the
+vrf, mpls_router and mpls_iptunnel modules. It holds ldp4rd in a
+same-key overlay change's gap with a test hook,
+`LDP4R_TEST_GAP_HOLD` (docs/daemon.md), never set outside a test.
 
 `test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
 root: on the loopback, on a high port, Hellos unicast, no socket bound
@@ -419,7 +429,7 @@ pull request with its tests.
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Merged, #2 |
 | 6. MD5 and GTSM, then targeted sessions | Merged, #2 |
 | 7. routescope: the integration, then its views | The image for it, `Dockerfile`; the integration in routescope, on its `claude/ldp-integration` |
-| 8. ldp-lab and ldp-frr; the PE–P–PE test | Not started |
+| 8. ldp-lab and ldp-frr; the PE–P–PE test | The labs in routescope, on its `claude/ldp-labs`; the PE–P–PE test and its gap hook on `claude/ldp-pe-p-pe` |
 | 9. FRR's column of the fault matrix, and the behaviours against it | Not started |
 
 Later, each with its own design: the L3VPN over LDP lab; SR and LDP,
