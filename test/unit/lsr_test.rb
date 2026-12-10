@@ -593,6 +593,21 @@ class Lsr_Test < Test::Unit::TestCase
                    unlabelled: ['10.2.0.99'] }, m.overlays['10.0.0.9/32'])
   end
 
+  # Ordered control maps a FEC once one member has a label, since the
+  # label route and the overlay forward on the usable members alone.
+  def test_ordered_maps_with_one_member_labelled
+    net = chain(m_opts: { control: :ordered })
+    net.start
+    net.run_until(1)
+    m = net.lsrs[:m]
+    two = R.new(prefix: '10.0.0.9/32', metric: 30, protocol: OSPF,
+                next_hops: [H.new(via: '10.2.0.9', dev: 'e1'), H.new(via: '10.2.0.99', dev: 'e1')])
+    net.call(:m) { |l, t| l.update_routes([two, route('10.0.0.1/32', '10.1.0.1', 'e0')], t) }
+    net.run_until(2)
+    assert m.bindings.dig('10.0.0.9/32', :local_label), 'm still maps 10.0.0.9/32'
+    assert net.lsrs[:u].bindings.dig('10.0.0.9/32', :remote, '10.0.0.5:0'), 'u holds m\'s label'
+  end
+
   # At transit too: the label route swaps or pops on the usable members,
   # and a member with no label is left out.
   def test_label_route_leaves_out_an_unlabelled_member

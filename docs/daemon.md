@@ -115,7 +115,8 @@ out of the kernel. After a crash, the next ldp4rd deletes what protocol
   next hop with no label is left out, and the others carry the prefix;
   it comes back when its label does (routescope `docs/design/ldp.md`,
   amendment 1). With no next hop usable, a label or implicit null,
-  there is no overlay. The label route does the same at transit. The
+  there is no overlay. The label route does the same at transit, and
+  ordered control maps a FEC once one next hop has a label. The
   IGP's own route is never touched. An overlay is never replaced: a
   change at the same metric is a delete qualified by protocol 193, then
   an exclusive add. The IGP's route carries the prefix between them.

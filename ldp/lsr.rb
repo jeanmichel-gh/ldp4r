@@ -662,15 +662,16 @@ module LDP
 
     # Whether we advertise a label for prefix. 2.6.1: independent
     # control as soon as the FEC is known; ordered only as its egress or
-    # once the next hop has given a label. With several next hops we
-    # wait for every one, as an overlay does.
+    # once the next hop has given a label. With several next hops, once
+    # one has: the label route and the overlay forward on the members
+    # with a label (routescope docs/design/ldp.md, amendment 1).
     def advertise?(prefix)
       return true if egress_prefixes.include?(prefix)
       return false unless @routes.key?(prefix) && filtered?(prefix)
       return true if @control == :independent
 
       hops = next_hops(prefix)
-      !hops.empty? && hops.all? { _1[:label] }
+      hops.any? { _1[:label] }
     end
 
     # Bring what we advertise, and what we want in the kernel, in line
