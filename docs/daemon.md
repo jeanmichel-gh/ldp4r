@@ -116,6 +116,16 @@ out of the kernel. After a crash, the next ldp4rd deletes what protocol
   change at the same metric is a delete qualified by protocol 193, then
   an exclusive add. The IGP's route carries the prefix between them.
 
+**A test hook, not configuration.** With `LDP4R_TEST_GAP_HOLD=DIR` in
+its environment, ldp4rd holds every same-key overlay change in its gap:
+after the delete it writes `DIR/held` with the prefix, then blocks on
+opening the FIFO `DIR/release` until something writes to it, and only
+then adds. The FIFO arms it: the test makes it to hold changes, and
+removes it to let them through; with no FIFO the hook does nothing. ldp4rd logs a warning at start when
+the hook is on, and does nothing else while it waits: keep the hold
+short of the keepalive time. It exists for the PE–P–PE test's forced
+gap (`test/interop/pe_p_pe_test.rb`); a deployment never sets it.
+
 `show.bindings` says why a FEC has no overlay: `not_eligible`,
 `metric_zero`, `next_hop_unlabelled`, `implicit_null`, `key_taken`
 (naming the protocol at that key) or `kernel` (with the kernel's

@@ -73,6 +73,66 @@ jobs:
         # Our receiver's column, required. FRR's is step 9.
         run: sudo env "PATH=$PATH" LDP4R_REQUIRE_FRR=1 bundle exec ruby -I. test/interop/fault_matrix_test.rb
 
+  # The PE-P-PE acceptance (routescope docs/design/ldp.md, Tests): bgp4rd's
+  # VPN stack over ldp4rd, with isisd on every router, in network
+  # namespaces. Root. bgp4r, isis and isisd's datalink-socket and bfd4r
+  # at their master, side by side in deps/ as isisd expects. Run with
+  # Ruby alone, not bundle exec, so each daemon loads as it does on its
+  # own; test-unit is a bundled gem.
+  # The other repositories at the commits the test passed on, on
+  # ospflab, 2026-12-10: pinned, so their masters cannot break it
+  # unseen. Move a pin on purpose, in its own commit, to a commit on
+  # that repository's master.
+  pe-p-pe:
+    name: PE-P-PE (root, bgp4rd, isisd, ldp4rd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: ldp4r
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/bgp4r
+          ref: b7b2f56f883baf7748c9de9049218360ec819417
+          path: deps/bgp4r
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/isis
+          ref: eecc80882235bb33224a71f6116f0a1cfa47f664
+          path: deps/isis
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/datalink-socket
+          ref: 374ddc3d11024e3268bfa28277bb3db8b7828964
+          path: deps/datalink-socket
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/bfd4r
+          ref: 6f06592f5859f4261a11ff584b7d6c2bc93c0b5b
+          path: deps/bfd4r
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: What ran
+        run: for r in bgp4r isis datalink-socket bfd4r; do echo "$r $(git -C deps/$r rev-parse HEAD)"; done
+      # The VRFs and MPLS need modules the runner does not load. On some
+      # kernels they are in modules-extra.
+      - name: Load the vrf and MPLS modules
+        run: |
+          sudo modprobe -a vrf mpls_router mpls_iptunnel || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a vrf mpls_router mpls_iptunnel
+          }
+          ls /proc/sys/net/mpls
+      - name: PE-P-PE, as root
+        working-directory: ldp4r
+        run: >-
+          sudo env "PATH=$PATH" LDP4R_REQUIRE_PE_P_PE=1
+          LDP4R_ISIS_SRC="$GITHUB_WORKSPACE/deps/isis" LDP4R_BGP4R_SRC="$GITHUB_WORKSPACE/deps/bgp4r"
+          ruby -I. test/interop/pe_p_pe_test.rb
+
   ruby:
     name: ruby ${{ matrix.ruby }}
     runs-on: ubuntu-latest

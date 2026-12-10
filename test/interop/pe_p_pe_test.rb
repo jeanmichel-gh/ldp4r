@@ -1,0 +1,385 @@
+#--
+# Copyright 2026 Jean-Michel Esnault.
+# All rights reserved.
+# See LICENSE.txt for permissions.
+#
+#
+# This file is part of LDP4R.
+#
+# LDP4R is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# LDP4R is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with LDP4R.  If not, see <http://www.gnu.org/licenses/>.
+#++
+
+require 'test/unit'
+require 'json'
+require 'fileutils'
+require 'tmpdir'
+require 'open3'
+require 'rbconfig'
+
+# PE-P-PE, the L3VPN acceptance (routescope docs/design/ldp.md, Tests):
+# "no change to bgp4rd" is a claim this test holds. Six network
+# namespaces, every daemon run from its checkout:
+#
+#             p1 (ordered control)
+#            /  \
+#   ce1 -- pe1    pe2 -- ce2       VRF A, table 100, on each PE
+#            \  /
+#             p2
+#
+# isisd and ldp4rd on pe1, p1, p2 and pe2, every core link at metric
+# 10, so pe1 reaches pe2's loopback by p1 and by p2 at 20. bgp4rd on
+# each PE, iBGP VPNv4 between the loopbacks, its VPN labels 24000 to
+# 24999; ldp4rd's block is 25000 to 32999 on all four, so a packet that
+# reaches a P with the VPN label alone is dropped there, not misrouted.
+# bgp4rd reads its transport label from the kernel (`ip route get` of
+# the other PE), so its VPN route in pe1's VRF A carries ldp4rd's label
+# and its own.
+#
+# Three cases, each under a ping flow from ce1 to ce2 every 10 ms, and
+# after each the stack bgp4rd installed is read again:
+#
+# 1. Withdrawal and recovery: p1, on ordered control, loses its session
+#    with pe2, so withdraws its mapping for pe2 from pe1 (RFC 5036
+#    2.6.1.2); the session comes back, and the mapping with it.
+# 2. The same-metric change: p1's link to pe2 down. pe1's route to pe2
+#    keeps metric 20 with p2 alone, so ldp4rd deletes its overlay and
+#    adds the new one, the IGP's route carrying pe2 between them.
+# 3. The gap forced: the same, with pe1's ldp4rd held between the delete
+#    and the add (LDP4R_TEST_GAP_HOLD, docs/daemon.md). The hold is
+#    released only once pe1's VRF A shows bgp4rd's route to ce2 with the
+#    VPN label alone, within GAP_BOUND.
+#
+# Needs root, iproute2, the vrf, mpls_router and mpls_iptunnel modules,
+# and the checkouts: LDP4R_ISIS_SRC (isis, with datalink-socket and bfd4r
+# beside it) and LDP4R_BGP4R_SRC, by default ../isis and ../bgp4r.
+# Omits itself without them unless LDP4R_REQUIRE_PE_P_PE=1.
+#
+#   sudo env "PATH=$PATH" ruby -I. test/interop/pe_p_pe_test.rb
+class PePePe_Test < Test::Unit::TestCase
+  ROOT = File.expand_path('../..', __dir__)
+  ISIS = File.expand_path(ENV['LDP4R_ISIS_SRC'] || File.join(ROOT, '..', 'isis'))
+  BGP4R = File.expand_path(ENV['LDP4R_BGP4R_SRC'] || File.join(ROOT, '..', 'bgp4r'))
+  P = 'pepe'
+  ROUTERS = %w[pe1 p1 p2 pe2].freeze
+  LOOPBACK = { 'pe1' => '10.255.0.1', 'p1' => '10.255.0.2', 'p2' => '10.255.0.3', 'pe2' => '10.255.0.4' }.freeze
+  # [a, a's interface, a's address, b, b's interface, b's address]
+  CORE = [
+    ['pe1', 'p1', '10.0.11.1', 'p1', 'pe1', '10.0.11.2'],
+    ['pe1', 'p2', '10.0.12.1', 'p2', 'pe1', '10.0.12.2'],
+    ['p1', 'pe2', '10.0.21.1', 'pe2', 'p1', '10.0.21.2'],
+    ['p2', 'pe2', '10.0.22.1', 'pe2', 'p2', '10.0.22.2']
+  ].freeze
+  PE2 = '10.255.0.4/32'
+  CE2_NET = '192.168.2.0/24'
+  VPN_LABELS = 24_000..24_999
+  LDP_LABELS = 25_000..32_999
+  # How long the forced gap may take to show bgp4rd's VPN route with the
+  # VPN label alone: bgp4rd re-reads its transport on the route event of
+  # the overlay's delete.
+  GAP_BOUND = 15
+
+  def self.missing
+    return 'needs root, for network namespaces' unless Process.uid.zero?
+    return 'needs iproute2' unless system('which ip > /dev/null')
+    return "no isisd in #{ISIS} (LDP4R_ISIS_SRC)" unless File.file?(File.join(ISIS, 'exe', 'isisd'))
+    return "no datalink-socket beside #{ISIS}" unless File.directory?(File.join(ISIS, '..', 'datalink-socket', 'lib'))
+    return "no bgp4rd in #{BGP4R} (LDP4R_BGP4R_SRC)" unless File.file?(File.join(BGP4R, 'exe', 'bgp4rd'))
+    return 'needs the vrf, mpls_router and mpls_iptunnel modules' unless system('modprobe -a vrf mpls_router mpls_iptunnel 2>/dev/null')
+
+    nil
+  end
+
+  def setup
+    if (why = self.class.missing)
+      flunk(why) if ENV['LDP4R_REQUIRE_PE_P_PE'] == '1'
+      omit(why)
+    end
+    @dir = Dir.mktmpdir('ldp4r-pepe')
+    @pids = {}
+    cleanup
+    build
+  end
+
+  def teardown
+    @flow && stop_flow
+    @pids&.each_value { |pid| Process.kill('TERM', pid) rescue nil }
+    @pids&.each_value { |pid| Process.wait(pid) rescue nil }
+    if failed? && @dir
+      Dir[File.join(@dir, '*.log')].sort.each { |f| puts "--- #{File.basename(f)}", File.read(f).lines.last(30).join }
+    end
+    cleanup
+    FileUtils.rm_rf(@dir) if @dir
+  end
+
+  def failed? = !passed?
+
+  def ns(name) = "#{P}-#{name}"
+
+  def sh(cmd)
+    out, st = Open3.capture2e(cmd)
+    raise "failed: #{cmd}\n#{out}" unless st.success?
+
+    out
+  end
+
+  def nsh(name, cmd) = sh("ip netns exec #{ns(name)} #{cmd}")
+
+  def cleanup
+    (ROUTERS + %w[ce1 ce2]).each { |n| system("ip netns del #{ns(n)} 2>/dev/null") }
+  end
+
+  def build
+    (ROUTERS + %w[ce1 ce2]).each do |n|
+      sh "ip netns add #{ns(n)}"
+      nsh n, 'ip link set lo up'
+      nsh n, 'sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0'
+    end
+    ROUTERS.each do |r|
+      nsh r, "ip addr add #{LOOPBACK[r]}/32 dev lo"
+      nsh r, 'sysctl -qw net.mpls.platform_labels=100000'
+    end
+    CORE.each do |a, ai, aa, b, bi, ba|
+      sh "ip link add #{ai} netns #{ns(a)} type veth peer name #{bi} netns #{ns(b)}"
+      [[a, ai, aa], [b, bi, ba]].each do |n, i, addr|
+        nsh n, "ip addr add #{addr}/30 dev #{i}"
+        nsh n, "sysctl -qw net.mpls.conf.#{i}.input=1 net.ipv4.conf.#{i}.rp_filter=0"
+        nsh n, "ip link set #{i} up"
+      end
+    end
+    [%w[pe1 ce1 1], %w[pe2 ce2 2]].each do |pe, ce, k|
+      sh "ip link add ce netns #{ns(pe)} type veth peer name pe netns #{ns(ce)}"
+      nsh pe, 'ip link add A type vrf table 100'
+      nsh pe, 'ip link set A up'
+      nsh pe, 'ip link set ce master A'
+      nsh pe, "ip addr add 192.168.#{k}.1/24 dev ce"
+      nsh pe, 'ip link set ce up'
+      nsh ce, "ip addr add 192.168.#{k}.2/24 dev pe"
+      nsh ce, 'ip link set pe up'
+      nsh ce, "ip route add default via 192.168.#{k}.1"
+    end
+    ROUTERS.each { start_isisd(_1) }
+    ROUTERS.each { start_ldp4rd(_1) }
+    %w[pe1 pe2].each { start_bgp4rd(_1) }
+    @events = File.join(@dir, 'pe1-events.jsonl')
+    # STDOUT synced: a file is block buffered, and the stream is read
+    # while it runs.
+    cli = File.join(ROOT, 'exe', 'ldp4r-cli')
+    wait_for(60) { nsh('pe1', "#{RbConfig.ruby} -I #{ROOT} #{cli} -s @pepe-pe1 api.info") }
+    spawn_in('pe1', 'pe1-events', RbConfig.ruby, '-I', ROOT, '-e', 'STDOUT.sync = true; load ARGV.shift', cli,
+             '-s', '@pepe-pe1', 'events.subscribe', out: @events)
+  end
+
+  def interfaces(r) = CORE.flat_map { |a, ai, aa, b, bi, ba| [([ai, aa] if a == r), ([bi, ba] if b == r)].compact }
+
+  def spawn_in(name, label, *cmd, out: nil, env: {})
+    log = File.join(@dir, "#{label}.log")
+    @pids[label] = Process.spawn(env, 'ip', 'netns', 'exec', ns(name), *cmd, out: out || log, err: log)
+  end
+
+  def start_isisd(r)
+    file = File.join(@dir, "#{r}-isisd.yml")
+    File.write(file, JSON.generate(
+                       'system_id' => "0000.0000.000#{ROUTERS.index(r) + 1}", 'hostname' => r, 'areas' => ['49.0001'],
+                       'level' => 1, 'metric_style' => 'wide', 'minimum_lsp_interval' => 1, 'forwarding' => true,
+                       'prefixes' => [{ 'prefix' => "#{LOOPBACK[r]}/32", 'metric' => 0 }],
+                       'interfaces' => interfaces(r).map do |i, a|
+                         { 'name' => i, 'ip_addresses' => [a], 'metric' => 10, 'hello_interval' => 1, 'hello_multiplier' => 3 }
+                       end
+                     ))
+    spawn_in(r, "#{r}-isisd", RbConfig.ruby, File.join(ISIS, 'exe', 'isisd'), '-c', file,
+             '-s', File.join(@dir, "#{r}-isisd.sock"), '-l', '-')
+  end
+
+  def start_ldp4rd(r, env: {})
+    file = File.join(@dir, "#{r}-ldp4rd.yml")
+    cfg = { 'lsr_id' => LOOPBACK[r], 'interfaces' => interfaces(r).to_h, 'addresses' => [LOOPBACK[r]],
+            'igp_protocols' => ['isis'], 'labels' => { 'first' => LDP_LABELS.first, 'last' => LDP_LABELS.last } }
+    cfg['control'] = 'ordered' if r == 'p1'
+    cfg['other_labels'] = [{ 'name' => 'bgp4rd', 'first' => VPN_LABELS.first, 'last' => VPN_LABELS.last }] if r.start_with?('pe')
+    File.write(file, JSON.generate(cfg))
+    env = env.merge('LDP4R_TEST_GAP_HOLD' => hold_dir) if r == 'pe1'
+    spawn_in(r, "#{r}-ldp4rd", RbConfig.ruby, '-I', ROOT, File.join(ROOT, 'exe', 'ldp4rd'), '-f', file,
+             '-s', "@pepe-#{r}", '--log', '-', env: env)
+  end
+
+  def start_bgp4rd(pe)
+    other = pe == 'pe1' ? 'pe2' : 'pe1'
+    file = File.join(@dir, "#{pe}-bgp4rd.yml")
+    File.write(file, JSON.generate(
+                       'router_id' => LOOPBACK[pe], 'as' => 65_000, 'local_address' => LOOPBACK[pe], 'log_level' => 'info',
+                       'neighbors' => [{ 'address' => LOOPBACK[other], 'as' => 65_000, 'hold_time' => 30, 'connect' => pe == 'pe1',
+                                         'capabilities' => %w[as4_byte route_refresh mbgp_ipv4_mpls_vpn_unicast] }],
+                       'vrfs' => [{ 'name' => 'A', 'table' => 100, 'rd' => '65000:1', 'import' => ['65000:100'], 'export' => ['65000:100'] }],
+                       'l3vpn' => { 'labels' => { 'start' => VPN_LABELS.first, 'size' => VPN_LABELS.size } }
+                     ))
+    spawn_in(pe, "#{pe}-bgp4rd", RbConfig.ruby, File.join(BGP4R, 'exe', 'bgp4rd'), '-f', file,
+             '-s', File.join(@dir, "#{pe}-bgp4rd.sock"), '-l', '-')
+  end
+
+  def hold_dir = File.join(@dir, 'hold')
+
+  def cli(r, *args)
+    JSON.parse(nsh(r, "#{RbConfig.ruby} -I #{ROOT} #{File.join(ROOT, 'exe', 'ldp4r-cli')} -s @pepe-#{r} #{args.join(' ')}"))
+  end
+
+  def binding(r, fec) = cli(r, 'show.bindings', "fec=#{fec}")[fec] || {}
+
+  def wait_for(secs, step = 0.1)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    loop do
+      ok = begin
+        yield
+      rescue RuntimeError, JSON::ParserError
+        false
+      end
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return (now - t0).round(3) if ok
+      return nil if now - t0 > secs
+
+      sleep step
+    end
+  end
+
+  # bgp4rd's route to ce2's subnet in pe1's VRF A: its labels, outermost
+  # first, and its gateway.
+  # The text form: in `ip -j`, an mpls encap's labels share the key dst
+  # with the prefix.
+  def vpn_route
+    line = nsh('pe1', "ip route show vrf A #{CE2_NET}").lines.first
+    return nil unless line
+
+    { labels: line[/encap mpls\s+(\S+)/, 1].to_s.split('/').map(&:to_i), gateway: line[/via (?:inet )?([\d.]+)/, 1],
+      dev: line[/dev (\S+)/, 1], text: line.strip }
+  end
+
+  # Transport and VPN label: one of ldp4rd's from p1 or p2, then bgp4rd's.
+  def two_labels?(v) = v && v[:labels].size == 2 && LDP_LABELS.cover?(v[:labels][0]) && VPN_LABELS.cover?(v[:labels][1])
+  def vpn_alone?(v) = v && v[:labels].size == 1 && VPN_LABELS.cover?(v[:labels][0])
+
+  def overlay_hops
+    b = binding('pe1', PE2)
+    b.dig('overlay', 'installed') ? b['overlay']['next_hops'].map { _1['via'] }.sort : []
+  end
+
+  def start_flow
+    @flow_out = File.join(@dir, "flow-#{@flows = (@flows || 0) + 1}.txt")
+    @flow = Process.spawn('ip', 'netns', 'exec', ns('ce1'), 'ping', '-q', '-i', '0.01', '-W', '1', '192.168.2.2',
+                          out: @flow_out, err: :out)
+  end
+
+  # Stops the flow: [sent, lost].
+  def stop_flow
+    Process.kill('INT', @flow)
+    Process.wait(@flow)
+    @flow = nil
+    text = File.read(@flow_out)
+    sent, got = text.match(/(\d+) packets transmitted, (\d+) received/).captures.map(&:to_i)
+    [sent, sent - got]
+  end
+
+  # pe1's events, each stream line's event.
+  def events = File.exist?(@events) ? File.readlines(@events).filter_map { (JSON.parse(_1) rescue {})['event'] } : []
+
+  def link_p1_pe2(state)
+    nsh 'p1', "ip link set pe2 #{state}"
+    nsh 'pe2', "ip link set p1 #{state}"
+  end
+
+  def report(name, **h)
+    puts "\npe-p-pe #{name}: #{h.map { |k, v| "#{k} #{v.inspect}" }.join(', ')}"
+  end
+
+  def test_pe_p_pe
+    FileUtils.mkdir_p(hold_dir)
+    # Up: both paths labelled, bgp4rd's stack the transport and the VPN
+    # label, and ce1 reaches ce2.
+    up = wait_for(120, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }
+    assert up, "pe1's overlay to pe2 by p1 and p2, and bgp4rd's VPN route with two labels: #{overlay_hops} #{vpn_route.inspect}"
+    ping = nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2')
+    assert_match(/5 received/, ping)
+    report('up', after: up, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
+
+    withdrawal_and_recovery
+    same_metric_change
+    gap_forced
+  end
+
+  # 1. p1 loses its session with pe2: on ordered control, it withdraws its
+  # mapping for pe2 from pe1. The session comes back with the mapping.
+  def withdrawal_and_recovery
+    start_flow
+    sleep 1
+    mark = events.size
+    cli('p1', 'clear.neighbor', 'peer=10.255.0.4:0')
+    withdrawn = wait_for(30) { events.drop(mark).any? { _1['kind'] == 'label' && _1['message'].to_s.include?('withdraw') && _1['message'].to_s.include?(PE2) } }
+    back = wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }
+    sleep 1
+    sent, lost = stop_flow
+    msgs = events.drop(mark).select { %w[label forwarding].include?(_1['kind']) }.map { _1['message'] }
+    report('withdrawal and recovery', withdrawn_after: withdrawn, recovered_after: back, sent: sent, lost: lost,
+                                      vpn_route: vpn_route, events: msgs.first(12))
+    assert withdrawn, "pe1 saw p1 withdraw its mapping for #{PE2}: #{msgs}"
+    assert back, 'both paths labelled again, and bgp4rd\'s stack whole'
+  end
+
+  # 2. p1's link to pe2 down: pe1's route to pe2 changes next hops at the
+  # same metric, a delete then an add. Then up again.
+  def same_metric_change
+    start_flow
+    sleep 1
+    mark = events.size
+    link_p1_pe2('down')
+    moved = wait_for(30) { overlay_hops == %w[10.0.12.2] && two_labels?(vpn_route) }
+    sleep 1
+    sent, lost = stop_flow
+    changed = events.drop(mark).find { _1['kind'] == 'forwarding' && _1['message'] == "overlay #{PE2} changed" }
+    report('same-metric change', moved_after: moved, gap: changed&.dig('data', 'gap'), sent: sent, lost: lost, vpn_route: vpn_route)
+    assert moved, "pe1's overlay by p2 alone, bgp4rd's stack whole: #{overlay_hops} #{vpn_route.inspect}"
+    assert changed, 'a same-key change, a delete then an add'
+    assert_equal 20, binding('pe1', PE2).dig('overlay', 'metric'), 'the same key: the IGP route at 21 in the kernel, less one'
+    link_p1_pe2('up')
+    assert wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }, 'both paths again'
+  end
+
+  # 3. The same change, held in its gap until bgp4rd's VPN route has the
+  # VPN label alone, then released.
+  def gap_forced
+    release = File.join(hold_dir, 'release')
+    held = File.join(hold_dir, 'held')
+    start_flow
+    sleep 1
+    File.mkfifo(release)
+    link_p1_pe2('down')
+    holding = wait_for(30) { File.exist?(held) }
+    assert holding, 'pe1\'s ldp4rd held in the gap'
+    assert_equal PE2, File.read(held).strip
+    t_held = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    alone = wait_for(GAP_BOUND, 0.02) { vpn_alone?(vpn_route) }
+    seen = vpn_route
+    route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
+    File.unlink(release) if alone.nil?
+    File.write(release, "go\n") if alone
+    File.unlink(release) if File.exist?(release)
+    t_released = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    restored = wait_for(30) { two_labels?(vpn_route) && overlay_hops == %w[10.0.12.2] }
+    sleep 1
+    sent, lost = stop_flow
+    report('gap forced', held_after: holding, vpn_label_alone_after: alone, vpn_route_in_gap: seen, route_get_in_gap: route_get,
+                         held_for: (t_released - t_held).round(3), restored_after: restored, sent: sent, lost: lost, vpn_route: vpn_route)
+    assert alone, "within #{GAP_BOUND} s, bgp4rd's VPN route in VRF A with the VPN label alone: #{seen.inspect}"
+    assert restored, 'released: the overlay by p2, and bgp4rd\'s stack whole again'
+    link_p1_pe2('up')
+    assert wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }, 'both paths again'
+  end
+end

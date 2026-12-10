@@ -75,10 +75,14 @@ module LDP
       # block    the label block, a Range
       # clock    a callable answering monotonic seconds, to measure the
       #          gap of a same-key change
-      def initialize(netlink:, block:, clock: -> { 0.0 })
+      # gap_hook a test hook, nil but in tests: called with the prefix in
+      #          a same-key change, after the delete and before the add,
+      #          so a test can hold the gap open (GapHold, docs/daemon.md)
+      def initialize(netlink:, block:, clock: -> { 0.0 }, gap_hook: nil)
         @netlink = netlink
         @block = block
         @clock = clock
+        @gap_hook = gap_hook
         @overlays = {}  # prefix => { metric:, next_hops: } as in the kernel
         @labels = {}    # label => next_hops as in the kernel
         @refused = {}   # prefix or label => { want:, reason:, ... }
@@ -233,6 +237,7 @@ module LDP
             return [Note.new(:warn, "overlay #{prefix} not changed: #{answer}", { prefix: prefix, answer: answer })]
           end
           @overlays.delete(prefix)
+          @gap_hook&.call(prefix)
           notes = add(prefix, want, :changed, old: have)
           notes.first.data[:gap] = @clock.call - started
           notes
@@ -319,6 +324,38 @@ module LDP
 
         @refused[prefix] = { want: want, reason: :kernel, answer: answer }
         [Note.new(:warn, "overlay #{prefix} not installed: #{answer}", data.merge(reason: :kernel, answer: answer))]
+      end
+
+      # A test hook, not configuration: with LDP4R_TEST_GAP_HOLD=DIR in
+      # ldp4rd's environment, a same-key overlay change writes DIR/held
+      # with the prefix after its delete, then blocks opening the FIFO
+      # DIR/release until the test writes to it, before its add. So a test
+      # sees the gap open as long as it needs, every time, with no sleep
+      # (routescope docs/design/ldp.md, Tests, "the gap forced"). The FIFO
+      # arms it: the test makes it to hold the next change, and removes it
+      # to let changes through; with no FIFO the hook does nothing.
+      class GapHold
+        ENV_NAME = 'LDP4R_TEST_GAP_HOLD'
+
+        # The hook for +env+, or nil when the variable is not set.
+        def self.from_env(env = ENV)
+          dir = env[ENV_NAME].to_s
+          dir.empty? ? nil : new(dir)
+        end
+
+        def initialize(dir)
+          @dir = dir
+        end
+
+        def call(prefix)
+          return unless File.pipe?(File.join(@dir, 'release'))
+
+          File.write(File.join(@dir, 'held.tmp'), "#{prefix}\n")
+          File.rename(File.join(@dir, 'held.tmp'), File.join(@dir, 'held'))
+          # Opening a FIFO for reading blocks until a writer opens it.
+          File.open(File.join(@dir, 'release'), 'r', &:read)
+          File.delete(File.join(@dir, 'held'))
+        end
       end
     end
   end
