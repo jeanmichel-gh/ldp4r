@@ -26,6 +26,7 @@ require 'fileutils'
 require 'tmpdir'
 require 'open3'
 require 'rbconfig'
+require_relative 'gap_release'
 
 # PE-P-PE, the L3VPN acceptance (routescope docs/design/ldp.md, Tests):
 # "no change to bgp4rd" is a claim this test holds. Six network
@@ -33,12 +34,14 @@ require 'rbconfig'
 #
 #             p1 (ordered control)
 #            /  \
-#   ce1 -- pe1    pe2 -- ce2       VRF A, table 100, on each PE
+#   ce1 -- pe1----pe2 -- ce2       VRF A, table 100, on each PE
 #            \  /
 #             p2
 #
-# isisd and ldp4rd on pe1, p1, p2 and pe2, every core link at metric
-# 10, so pe1 reaches pe2's loopback by p1 and by p2 at 20. bgp4rd on
+# isisd and ldp4rd on pe1, p1, p2 and pe2, the links through p1 and p2
+# at metric 10, so pe1 reaches pe2's loopback by p1 and by p2 at 20.
+# The direct link pe1-pe2 is at 30: unused while a P router's path is
+# up, and the next door path, by PHP, when both are down. bgp4rd on
 # each PE, iBGP VPNv4 between the loopbacks, its VPN labels 24000 to
 # 24999; ldp4rd's block is 25000 to 32999 on all four, so a packet that
 # reaches a P with the VPN label alone is dropped there, not misrouted.
@@ -68,6 +71,14 @@ require 'rbconfig'
 #    released only once bgp4rd has taken its route to ce2 out of pe1's
 #    VRF A as unresolved, within GAP_BOUND: in the gap the IGP's route to
 #    pe2 goes through a P router with no label.
+# 6. Next door, then rerouted: pe1's links to p1 and p2 down, so pe1
+#    reaches pe2 on the direct link, and bgp4rd sends the VPN label
+#    alone by the php adjacency its l3vpn: block names (RFC 4364
+#    section 5). Then LDP dropped on pe1's links to p1 and p2, and the
+#    links up, the direct one still up: the IGP reroutes pe2 through
+#    them at 20 with no label, and
+#    bgp4rd's VPN route is unresolved again, out of VRF A, since its
+#    php adjacency is bound to the direct link's gateway and device.
 #
 # Needs root, iproute2, nft, the vrf, mpls_router and mpls_iptunnel modules,
 # and the checkouts: LDP4R_ISIS_SRC (isis, with datalink-socket and bfd4r
@@ -82,13 +93,18 @@ class PePePe_Test < Test::Unit::TestCase
   P = 'pepe'
   ROUTERS = %w[pe1 p1 p2 pe2].freeze
   LOOPBACK = { 'pe1' => '10.255.0.1', 'p1' => '10.255.0.2', 'p2' => '10.255.0.3', 'pe2' => '10.255.0.4' }.freeze
-  # [a, a's interface, a's address, b, b's interface, b's address]
+  # [a, a's interface, a's address, b, b's interface, b's address, metric]
   CORE = [
-    ['pe1', 'p1', '10.0.11.1', 'p1', 'pe1', '10.0.11.2'],
-    ['pe1', 'p2', '10.0.12.1', 'p2', 'pe1', '10.0.12.2'],
-    ['p1', 'pe2', '10.0.21.1', 'pe2', 'p1', '10.0.21.2'],
-    ['p2', 'pe2', '10.0.22.1', 'pe2', 'p2', '10.0.22.2']
+    ['pe1', 'p1', '10.0.11.1', 'p1', 'pe1', '10.0.11.2', 10],
+    ['pe1', 'p2', '10.0.12.1', 'p2', 'pe1', '10.0.12.2', 10],
+    ['p1', 'pe2', '10.0.21.1', 'pe2', 'p1', '10.0.21.2', 10],
+    ['p2', 'pe2', '10.0.22.1', 'pe2', 'p2', '10.0.22.2', 10],
+    ['pe1', 'pe2', '10.0.13.1', 'pe2', 'pe1', '10.0.13.2', 30]
   ].freeze
+  # Each PE's php adjacency to the other, on the direct link, named in
+  # its bgp4rd's l3vpn: block.
+  NEXT_DOOR = { 'via' => '10.0.13.2', 'dev' => 'pe2' }.freeze
+  NEXT_DOOR_BACK = { 'via' => '10.0.13.1', 'dev' => 'pe1' }.freeze
   PE2 = '10.255.0.4/32'
   CE2_NET = '192.168.2.0/24'
   VPN_LABELS = 24_000..24_999
@@ -123,6 +139,9 @@ class PePePe_Test < Test::Unit::TestCase
 
   def teardown
     @flow && stop_flow
+    # A case that failed while pe1's ldp4rd was held: let it go, or it
+    # would not stop on TERM.
+    GapRelease.call(File.join(hold_dir, 'release')) if @dir
     @pids&.each_value { |pid| Process.kill('TERM', pid) rescue nil }
     @pids&.each_value { |pid| Process.wait(pid) rescue nil }
     if failed? && @dir
@@ -159,7 +178,7 @@ class PePePe_Test < Test::Unit::TestCase
       nsh r, "ip addr add #{LOOPBACK[r]}/32 dev lo"
       nsh r, 'sysctl -qw net.mpls.platform_labels=100000'
     end
-    CORE.each do |a, ai, aa, b, bi, ba|
+    CORE.each do |a, ai, aa, b, bi, ba, _|
       sh "ip link add #{ai} netns #{ns(a)} type veth peer name #{bi} netns #{ns(b)}"
       [[a, ai, aa], [b, bi, ba]].each do |n, i, addr|
         nsh n, "ip addr add #{addr}/30 dev #{i}"
@@ -190,7 +209,8 @@ class PePePe_Test < Test::Unit::TestCase
              '-s', '@pepe-pe1', 'events.subscribe', out: @events)
   end
 
-  def interfaces(r) = CORE.flat_map { |a, ai, aa, b, bi, ba| [([ai, aa] if a == r), ([bi, ba] if b == r)].compact }
+  # r's core interfaces: [name, address, metric].
+  def interfaces(r) = CORE.flat_map { |a, ai, aa, b, bi, ba, m| [([ai, aa, m] if a == r), ([bi, ba, m] if b == r)].compact }
 
   def spawn_in(name, label, *cmd, out: nil, env: {})
     log = File.join(@dir, "#{label}.log")
@@ -203,8 +223,8 @@ class PePePe_Test < Test::Unit::TestCase
                        'system_id' => "0000.0000.000#{ROUTERS.index(r) + 1}", 'hostname' => r, 'areas' => ['49.0001'],
                        'level' => 1, 'metric_style' => 'wide', 'minimum_lsp_interval' => 1, 'forwarding' => true,
                        'prefixes' => [{ 'prefix' => "#{LOOPBACK[r]}/32", 'metric' => 0 }],
-                       'interfaces' => interfaces(r).map do |i, a|
-                         { 'name' => i, 'ip_addresses' => [a], 'metric' => 10, 'hello_interval' => 1, 'hello_multiplier' => 3 }
+                       'interfaces' => interfaces(r).map do |i, a, m|
+                         { 'name' => i, 'ip_addresses' => [a], 'metric' => m, 'hello_interval' => 1, 'hello_multiplier' => 3 }
                        end
                      ))
     spawn_in(r, "#{r}-isisd", RbConfig.ruby, File.join(ISIS, 'exe', 'isisd'), '-c', file,
@@ -213,7 +233,7 @@ class PePePe_Test < Test::Unit::TestCase
 
   def start_ldp4rd(r, env: {})
     file = File.join(@dir, "#{r}-ldp4rd.yml")
-    cfg = { 'lsr_id' => LOOPBACK[r], 'interfaces' => interfaces(r).to_h, 'addresses' => [LOOPBACK[r]],
+    cfg = { 'lsr_id' => LOOPBACK[r], 'interfaces' => interfaces(r).to_h { |i, a, _| [i, a] }, 'addresses' => [LOOPBACK[r]],
             'igp_protocols' => ['isis'], 'labels' => { 'first' => LDP_LABELS.first, 'last' => LDP_LABELS.last } }
     cfg['control'] = 'ordered' if r == 'p1'
     cfg['other_labels'] = [{ 'name' => 'bgp4rd', 'first' => VPN_LABELS.first, 'last' => VPN_LABELS.last }] if r.start_with?('pe')
@@ -226,12 +246,14 @@ class PePePe_Test < Test::Unit::TestCase
   def start_bgp4rd(pe)
     other = pe == 'pe1' ? 'pe2' : 'pe1'
     file = File.join(@dir, "#{pe}-bgp4rd.yml")
+    l3vpn = { 'labels' => { 'start' => VPN_LABELS.first, 'size' => VPN_LABELS.size } }
+    l3vpn['tunnels'] = { LOOPBACK[other] => { 'php' => pe == 'pe1' ? NEXT_DOOR : NEXT_DOOR_BACK } }
     File.write(file, JSON.generate(
                        'router_id' => LOOPBACK[pe], 'as' => 65_000, 'local_address' => LOOPBACK[pe], 'log_level' => 'info',
                        'neighbors' => [{ 'address' => LOOPBACK[other], 'as' => 65_000, 'hold_time' => 30, 'connect' => pe == 'pe1',
                                          'capabilities' => %w[as4_byte route_refresh mbgp_ipv4_mpls_vpn_unicast] }],
                        'vrfs' => [{ 'name' => 'A', 'table' => 100, 'rd' => '65000:1', 'import' => ['65000:100'], 'export' => ['65000:100'] }],
-                       'l3vpn' => { 'labels' => { 'start' => VPN_LABELS.first, 'size' => VPN_LABELS.size } }
+                       'l3vpn' => l3vpn
                      ))
     spawn_in(pe, "#{pe}-bgp4rd", RbConfig.ruby, File.join(BGP4R, 'exe', 'bgp4rd'), '-f', file,
              '-s', File.join(@dir, "#{pe}-bgp4rd.sock"), '-l', '-')
@@ -286,8 +308,10 @@ class PePePe_Test < Test::Unit::TestCase
   end
 
   # Drops LDP, TCP and UDP port 646, both ways on r's interfaces: hellos
-  # and the session. Undone by allow_ldp.
-  def drop_ldp(r, ifaces)
+  # and the session. With peers, also to and from those addresses on
+  # any interface: a session runs between loopbacks, so while the link
+  # is down it may go round by another router. Undone by allow_ldp.
+  def drop_ldp(r, ifaces, peers: [])
     nsh r, 'nft add table inet pepe'
     nsh r, "nft 'add chain inet pepe in { type filter hook input priority 0; }'"
     nsh r, "nft 'add chain inet pepe out { type filter hook output priority 0; }'"
@@ -296,6 +320,26 @@ class PePePe_Test < Test::Unit::TestCase
         nsh r, "nft add rule inet pepe in iifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
         nsh r, "nft add rule inet pepe out oifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
       end
+    end
+    peers.each do |a|
+      %w[dport sport].each do |d|
+        nsh r, "nft add rule inet pepe in ip saddr #{a} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+        nsh r, "nft add rule inet pepe out ip daddr #{a} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+      end
+    end
+  end
+
+  # Ends the session between a and b at both ends, each its own. Cleared
+  # at one end while LDP is dropped, the other end never hears it, and
+  # keeps the session until its next KeepAlive draws a reset, up to a
+  # third of the KeepAlive time (180 s) later. When that end is the
+  # active one (RFC 5036 2.5.2, the higher address: p1 and p2 to pe1), it
+  # does not reconnect until then, and the passive end waits.
+  def clear_both(a, b)
+    [[a, b], [b, a]].each do |r, peer|
+      cli(r, 'clear.neighbor', "peer=#{LOOPBACK[peer]}:0")
+    rescue RuntimeError => e
+      raise unless e.message.include?('no session')
     end
   end
 
@@ -336,6 +380,25 @@ class PePePe_Test < Test::Unit::TestCase
     nsh 'pe2', "ip link set p1 #{state}"
   end
 
+  def link_pe1(peer, state)
+    nsh 'pe1', "ip link set #{peer} #{state}"
+    nsh peer, "ip link set pe1 #{state}"
+  end
+
+  # The VPN label alone, by the php adjacency.
+  def next_door?(v)
+    v && v[:labels].size == 1 && VPN_LABELS.cover?(v[:labels][0]) && v[:gateway] == NEXT_DOOR['via'] && v[:dev] == NEXT_DOOR['dev']
+  end
+
+  # When the first echo got back, then five more: [seconds, ping's
+  # output]. pe1's route to ce2 being in place does not mean pe2's route
+  # back, or a neighbour entry, is: the first echo was lost in 2 of 10
+  # runs on ospflab, and the first after "up" took 9.7 s in one.
+  def ce1_reaches_ce2
+    first = wait_for(30, 0.2) { nsh('ce1', 'ping -c 1 -W 1 192.168.2.2') }
+    [first, nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2 || true')]
+  end
+
   def report(name, **h)
     puts "\npe-p-pe #{name}: #{h.map { |k, v| "#{k} #{v.inspect}" }.join(', ')}"
   end
@@ -346,15 +409,17 @@ class PePePe_Test < Test::Unit::TestCase
     # label, and ce1 reaches ce2.
     up = wait_for(120, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }
     assert up, "pe1's overlay to pe2 by p1 and p2, and bgp4rd's VPN route with two labels: #{overlay_hops} #{vpn_route.inspect}"
-    ping = nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2')
+    first, ping = ce1_reaches_ce2
+    assert first, 'ce1 reaches ce2'
     assert_match(/5 received/, ping)
-    report('up', after: up, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
+    report('up', after: up, first_echo_after: first, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
 
     withdrawal_and_recovery
     surviving_member
     both_bindings_lost
     same_metric_change
     gap_forced
+    next_door_rerouted
   end
 
   # 1. p1 loses its session with pe2: on ordered control, it withdraws its
@@ -406,9 +471,8 @@ class PePePe_Test < Test::Unit::TestCase
   # 3. pe1 kept from LDP on both links: no label to pe2 at all, so no
   # overlay, and bgp4rd's VPN route unresolved, out of VRF A. Then back.
   def both_bindings_lost
-    drop_ldp('pe1', %w[p1 p2])
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.2:0')
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.3:0')
+    drop_ldp('pe1', %w[p1 p2], peers: LOOPBACK.values_at('p1', 'p2'))
+    %w[p1 p2].each { clear_both('pe1', _1) }
     gone = wait_for(30, 0.1) { binding('pe1', PE2).dig('overlay', 'installed') != true && vpn_route.nil? }
     b = binding('pe1', PE2)
     row = vrf_row
@@ -460,9 +524,9 @@ class PePePe_Test < Test::Unit::TestCase
     seen = vpn_route
     row = vrf_row
     route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
-    File.unlink(release) if gone.nil?
-    File.write(release, "go\n") if gone
-    File.unlink(release) if File.exist?(release)
+    # Released whether or not bgp4rd took the route out, so a failure
+    # here still lets ldp4rd add its overlay and stop.
+    GapRelease.call(release)
     t_released = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     restored = wait_for(30) { two_labels?(vpn_route) && overlay_hops == %w[10.0.12.2] }
     sleep 1
@@ -473,5 +537,34 @@ class PePePe_Test < Test::Unit::TestCase
     assert restored, 'released: the overlay by p2, and bgp4rd\'s stack whole again'
     link_p1_pe2('up')
     assert wait_for(60, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }, 'both paths again'
+  end
+
+  # 6. pe2 next door, by PHP, then rerouted through p1 and p2 with no
+  # label: the php adjacency does not cover the reroute.
+  def next_door_rerouted
+    %w[p1 p2].each { link_pe1(_1, 'down') }
+    php = wait_for(60, 0.2) { next_door?(vpn_route) }
+    by_php = vpn_route
+    first, ping = ce1_reaches_ce2
+    # The sessions to p1 and p2 run between loopbacks, so a link down
+    # does not end them: they go round by pe2. Dropped by address too,
+    # and cleared at both ends.
+    drop_ldp('pe1', %w[p1 p2], peers: LOOPBACK.values_at('p1', 'p2'))
+    %w[p1 p2].each { clear_both('pe1', _1) }
+    # The direct link stays up: the IGP prefers p1 and p2 at 20.
+    %w[p1 p2].each { link_pe1(_1, 'up') }
+    rerouted = wait_for(60, 0.1) { vpn_route.nil? && unresolved?(vrf_row) }
+    row = vrf_row
+    route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
+    allow_ldp('pe1')
+    back = wait_for(60, 0.5) { ecmp_back? }
+    report('next door, rerouted', php_after: php, vpn_route_by_php: by_php, first_echo_after: first, ping_by_php: ping[/\d+ received/],
+                                  unresolved_after: rerouted, vrf_row: row, route_get: route_get, ecmp_after: back)
+    assert php, "pe2 next door: bgp4rd's VPN route with its label alone, by #{NEXT_DOOR}: #{by_php.inspect}"
+    assert_match(/5 received/, ping, 'ce1 reaches ce2 by PHP')
+    assert rerouted, "rerouted through a P router with no label: out of VRF A as unresolved: #{vpn_route.inspect} #{row.inspect}"
+    assert_match(/via 10\.0\.1[12]\.2 dev p[12] /, route_get, 'the IGP\'s route through a P router')
+    assert_match(/no transport label/, row['error'])
+    assert back, 'both paths labelled again, and bgp4rd\'s stack whole'
   end
 end

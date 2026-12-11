@@ -126,7 +126,10 @@ its environment, ldp4rd holds every same-key overlay change in its gap:
 after the delete it writes `DIR/held` with the prefix, then blocks on
 opening the FIFO `DIR/release` until something writes to it, and only
 then adds. The FIFO arms it: the test makes it to hold changes, and
-removes it to let them through; with no FIFO the hook does nothing. ldp4rd logs a warning at start when
+removes it to let them through; with no FIFO the hook does nothing.
+Write to the FIFO before removing it: a held ldp4rd stays blocked in
+its open otherwise, and its shutdown on TERM with it
+(`test/interop/gap_release.rb` does both, on every path). ldp4rd logs a warning at start when
 the hook is on, and does nothing else while it waits: keep the hold
 short of the keepalive time. It exists for the PE–P–PE test's forced
 gap (`test/interop/pe_p_pe_test.rb`); a deployment never sets it.
