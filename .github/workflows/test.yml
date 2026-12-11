@@ -83,6 +83,8 @@ jobs:
   # ospflab, 2026-12-10: pinned, so their masters cannot break it
   # unseen. Move a pin on purpose, in its own commit, to a commit on
   # that repository's master.
+  # bgp4r moved to 83a2e99 (#467 merged) on 2026-12-11, after the test
+  # passed against it on ospflab.
   pe-p-pe:
     name: PE-P-PE (root, bgp4rd, isisd, ldp4rd)
     runs-on: ubuntu-latest
@@ -94,7 +96,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: jeanmichel-gh/bgp4r
-          ref: d1c1138603582949d7621157562c9c3fb476b190
+          ref: 83a2e99d18d7dc7001320b08a0f8cd4144d7907e
           path: deps/bgp4r
       - uses: actions/checkout@v6
         with:
