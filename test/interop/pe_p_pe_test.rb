@@ -26,6 +26,7 @@ require 'fileutils'
 require 'tmpdir'
 require 'open3'
 require 'rbconfig'
+require_relative 'gap_release'
 
 # PE-P-PE, the L3VPN acceptance (routescope docs/design/ldp.md, Tests):
 # "no change to bgp4rd" is a claim this test holds. Six network
@@ -123,6 +124,9 @@ class PePePe_Test < Test::Unit::TestCase
 
   def teardown
     @flow && stop_flow
+    # A case that failed while pe1's ldp4rd was held: let it go, or it
+    # would not stop on TERM.
+    GapRelease.call(File.join(hold_dir, 'release')) if @dir
     @pids&.each_value { |pid| Process.kill('TERM', pid) rescue nil }
     @pids&.each_value { |pid| Process.wait(pid) rescue nil }
     if failed? && @dir
@@ -460,9 +464,9 @@ class PePePe_Test < Test::Unit::TestCase
     seen = vpn_route
     row = vrf_row
     route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
-    File.unlink(release) if gone.nil?
-    File.write(release, "go\n") if gone
-    File.unlink(release) if File.exist?(release)
+    # Released whether or not bgp4rd took the route out, so a failure
+    # here still lets ldp4rd add its overlay and stop.
+    GapRelease.call(release)
     t_released = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     restored = wait_for(30) { two_labels?(vpn_route) && overlay_hops == %w[10.0.12.2] }
     sleep 1
