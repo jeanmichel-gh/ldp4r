@@ -308,8 +308,10 @@ class PePePe_Test < Test::Unit::TestCase
   end
 
   # Drops LDP, TCP and UDP port 646, both ways on r's interfaces: hellos
-  # and the session. Undone by allow_ldp.
-  def drop_ldp(r, ifaces)
+  # and the session. With peers, also to and from those addresses on
+  # any interface: a session runs between loopbacks, so while the link
+  # is down it may go round by another router. Undone by allow_ldp.
+  def drop_ldp(r, ifaces, peers: [])
     nsh r, 'nft add table inet pepe'
     nsh r, "nft 'add chain inet pepe in { type filter hook input priority 0; }'"
     nsh r, "nft 'add chain inet pepe out { type filter hook output priority 0; }'"
@@ -318,6 +320,26 @@ class PePePe_Test < Test::Unit::TestCase
         nsh r, "nft add rule inet pepe in iifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
         nsh r, "nft add rule inet pepe out oifname #{i} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
       end
+    end
+    peers.each do |a|
+      %w[dport sport].each do |d|
+        nsh r, "nft add rule inet pepe in ip saddr #{a} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+        nsh r, "nft add rule inet pepe out ip daddr #{a} meta l4proto '{ tcp, udp }' th #{d} 646 drop"
+      end
+    end
+  end
+
+  # Ends the session between a and b at both ends, each its own. Cleared
+  # at one end while LDP is dropped, the other end never hears it, and
+  # keeps the session until its next KeepAlive draws a reset, up to a
+  # third of the KeepAlive time (180 s) later. When that end is the
+  # active one (RFC 5036 2.5.2, the higher address: p1 and p2 to pe1), it
+  # does not reconnect until then, and the passive end waits.
+  def clear_both(a, b)
+    [[a, b], [b, a]].each do |r, peer|
+      cli(r, 'clear.neighbor', "peer=#{LOOPBACK[peer]}:0")
+    rescue RuntimeError => e
+      raise unless e.message.include?('no session')
     end
   end
 
@@ -368,6 +390,15 @@ class PePePe_Test < Test::Unit::TestCase
     v && v[:labels].size == 1 && VPN_LABELS.cover?(v[:labels][0]) && v[:gateway] == NEXT_DOOR['via'] && v[:dev] == NEXT_DOOR['dev']
   end
 
+  # When the first echo got back, then five more: [seconds, ping's
+  # output]. pe1's route to ce2 being in place does not mean pe2's route
+  # back, or a neighbour entry, is: the first echo was lost in 2 of 10
+  # runs on ospflab, and the first after "up" took 9.7 s in one.
+  def ce1_reaches_ce2
+    first = wait_for(30, 0.2) { nsh('ce1', 'ping -c 1 -W 1 192.168.2.2') }
+    [first, nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2 || true')]
+  end
+
   def report(name, **h)
     puts "\npe-p-pe #{name}: #{h.map { |k, v| "#{k} #{v.inspect}" }.join(', ')}"
   end
@@ -378,9 +409,10 @@ class PePePe_Test < Test::Unit::TestCase
     # label, and ce1 reaches ce2.
     up = wait_for(120, 0.5) { overlay_hops == %w[10.0.11.2 10.0.12.2] && two_labels?(vpn_route) }
     assert up, "pe1's overlay to pe2 by p1 and p2, and bgp4rd's VPN route with two labels: #{overlay_hops} #{vpn_route.inspect}"
-    ping = nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2')
+    first, ping = ce1_reaches_ce2
+    assert first, 'ce1 reaches ce2'
     assert_match(/5 received/, ping)
-    report('up', after: up, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
+    report('up', after: up, first_echo_after: first, overlay: binding('pe1', PE2)['overlay'], vpn_route: vpn_route)
 
     withdrawal_and_recovery
     surviving_member
@@ -439,9 +471,8 @@ class PePePe_Test < Test::Unit::TestCase
   # 3. pe1 kept from LDP on both links: no label to pe2 at all, so no
   # overlay, and bgp4rd's VPN route unresolved, out of VRF A. Then back.
   def both_bindings_lost
-    drop_ldp('pe1', %w[p1 p2])
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.2:0')
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.3:0')
+    drop_ldp('pe1', %w[p1 p2], peers: LOOPBACK.values_at('p1', 'p2'))
+    %w[p1 p2].each { clear_both('pe1', _1) }
     gone = wait_for(30, 0.1) { binding('pe1', PE2).dig('overlay', 'installed') != true && vpn_route.nil? }
     b = binding('pe1', PE2)
     row = vrf_row
@@ -514,11 +545,12 @@ class PePePe_Test < Test::Unit::TestCase
     %w[p1 p2].each { link_pe1(_1, 'down') }
     php = wait_for(60, 0.2) { next_door?(vpn_route) }
     by_php = vpn_route
-    ping = nsh('ce1', 'ping -c 5 -i 0.2 -W 1 192.168.2.2 || true')
-    drop_ldp('pe1', %w[p1 p2])
-    # Sessions a short link down may not have ended.
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.2:0')
-    cli('pe1', 'clear.neighbor', 'peer=10.255.0.3:0')
+    first, ping = ce1_reaches_ce2
+    # The sessions to p1 and p2 run between loopbacks, so a link down
+    # does not end them: they go round by pe2. Dropped by address too,
+    # and cleared at both ends.
+    drop_ldp('pe1', %w[p1 p2], peers: LOOPBACK.values_at('p1', 'p2'))
+    %w[p1 p2].each { clear_both('pe1', _1) }
     # The direct link stays up: the IGP prefers p1 and p2 at 20.
     %w[p1 p2].each { link_pe1(_1, 'up') }
     rerouted = wait_for(60, 0.1) { vpn_route.nil? && unresolved?(vrf_row) }
@@ -526,7 +558,7 @@ class PePePe_Test < Test::Unit::TestCase
     route_get = nsh('pe1', 'ip route get 10.255.0.4').strip
     allow_ldp('pe1')
     back = wait_for(60, 0.5) { ecmp_back? }
-    report('next door, rerouted', php_after: php, vpn_route_by_php: by_php, ping_by_php: ping[/\d+ received/],
+    report('next door, rerouted', php_after: php, vpn_route_by_php: by_php, first_echo_after: first, ping_by_php: ping[/\d+ received/],
                                   unresolved_after: rerouted, vrf_row: row, route_get: route_get, ecmp_after: back)
     assert php, "pe2 next door: bgp4rd's VPN route with its label alone, by #{NEXT_DOOR}: #{by_php.inspect}"
     assert_match(/5 received/, ping, 'ce1 reaches ce2 by PHP')
