@@ -323,8 +323,12 @@ vrf, mpls_router and mpls_iptunnel modules. It holds ldp4rd in a
 same-key overlay change's gap with a test hook,
 `LDP4R_TEST_GAP_HOLD` (docs/daemon.md), never set outside a test. It
 drops LDP with `nft` to hold a withdrawal: on p1's link to pe2 for the
-surviving member, and on both of pe1's links for a VPN route
-unresolved.
+surviving member, and on both of pe1's links to the P routers for a VPN
+route unresolved. A direct link pe1-pe2 at metric 30, and a `php`
+adjacency for it in each bgp4rd, give the next-door case: the VPN label
+alone while the P routers' links are down, then unresolved once the IGP
+reroutes through them with no label. `test/interop/gap_release.rb` lets
+go of a held ldp4rd on every path, a failed case's too.
 
 `test/functional/sim_test.rb` runs ldp4r-sim's API to the wire without
 root: on the loopback, on a high port, Hellos unicast, no socket bound
