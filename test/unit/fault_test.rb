@@ -87,4 +87,15 @@ class Fault_Test < Test::Unit::TestCase
     assert_equal %i[keepalive keepalive], two.messages.map(&:name)
     assert_empty Validation.check(two)
   end
+
+  # duplicate works out the PDU Length, so one past two octets raises
+  # rather than wrapping (CLAUDE.md, Conventions). pdu_length is the way
+  # to send a length that lies.
+  def test_duplicate_raises_when_the_pdu_length_does_not_fit
+    big = PDU.new(ldp_id: PEER, messages: [{ type: :keepalive, message_id: 1, trailer: 'x'.b * 40_000 }]).encode
+    e = assert_raise(ArgumentError) { Fault.duplicate(big) }
+    assert_match(/past its field/, e.message)
+    fits = PDU.new(ldp_id: PEER, messages: [{ type: :keepalive, message_id: 1, trailer: 'x'.b * 30_000 }]).encode
+    assert_equal Fault.duplicate(fits).bytesize - 4, Fault.duplicate(fits).unpack1('@2n')
+  end
 end
