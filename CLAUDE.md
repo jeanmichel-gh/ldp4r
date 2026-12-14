@@ -276,27 +276,44 @@ repository:
 
 - **Wire interop while a feature is built.** One small required test
   in `test/interop`: each side originates the feature's information
-  where it supports it, and each reads the other's. For LDP: discovery,
-  the session, and a label exchange, against FRR's `ldpd` in network
-  namespaces.
+  where it supports it, and each reads the other's. LSDB entries for
+  OSPF and IS-IS; routes and attributes for BGP; the session and its
+  negotiated detection time for BFD; frames both ways against the
+  kernel's VTEP for VXLAN. The feature's spec says which case applies:
+  a peer implements it in a release (this test); no peer does (a
+  wire-format test against the RFC's encoding instead, peer interop
+  recorded as unverified); or nothing changes on the wire (no new wire
+  test).
 - **Correctness from our own tests**: the catalog, the test tiers, our
   own router in namespaces. FRR is not the reference.
 - **The required gate.** Every interop test already in CI stays. A
-  feature that claims mixed-vendor forwarding has one required test of
-  that claim: a packet across a chain with ldp4rd and FRR on the path.
+  feature that claims mixed-vendor forwarding or failover has one
+  required test of that claim.
 - **FRR's behaviour last.** FRR as the router under test, and the
-  fault matrix's FRR column, run as the design's step 9, after the
-  gate. Our own receiver's column is required; FRR's runs in
-  `.github/workflows/frr-behaviour.yml`, on Mondays, on demand and on a
-  pull request that touches the catalog, the behaviours, the sim or the
-  lab. What this finds in FRR is recorded, not chased.
-- **What ran is recorded**: each CI job prints the version of native
-  FRR, and the digest of each FRR image it pulls. Images stay named by
-  tag.
+  fault matrix's peer columns, run only when the feature's spec selects
+  them, as its last step. The matrix marks each peer column run,
+  deferred or skipped; our own receiver's column is required. What
+  this finds in FRR is recorded, not chased.
+- **What ran is recorded**: each CI job prints the digest of each FRR
+  image it pulls and the version of native FRR. Images stay named by
+  tag; one is pinned by digest only if a printed digest shows its tag
+  moved.
 - **Receive policies** keep decoding, a finding's disposition and
   permission to change state apart. `:rfc` and `:lenient` change
   protocol state the same way; `:lenient` only logs and captures more.
-  `:strict` escalates a finding only where its rule allows a choice.
+  `:strict` escalates a finding only where its rule allows a choice
+  (RFC 7606 section 3 fixes the action for some BGP attributes).
+
+For LDP:
+
+- The wire test is discovery, the session and a label exchange against
+  FRR's `ldpd` in network namespaces.
+- The mixed-vendor claim is forwarding: one required test sends a
+  packet across a chain with `ldp4rd` and FRR on the path.
+- FRR's behaviour is the design's step 9, after the gate. FRR's column
+  of the fault matrix runs in `.github/workflows/frr-behaviour.yml`, on
+  Mondays, on demand and on a pull request that touches the catalog,
+  the behaviours, the sim or the lab.
 
 ## Running tests
 
@@ -367,7 +384,11 @@ profile; changing it needs the owner's word, so use the image there.
 
 ## Rules for agents
 
-- Work on a branch named `claude/<short-topic>`. Never push to master.
+The same rules hold in every protocol repository, word for word. What
+this repository adds follows them.
+
+- Work on a branch named `claude/<short-topic>`. Never push to master,
+  nor to a long `develop-` branch.
 - Do not stack a pull request on another one's branch.
 - One topic per pull request. Small diffs.
 - Run the full unit suite before opening a pull request. All tests
@@ -376,18 +397,27 @@ profile; changing it needs the owner's word, so use the image there.
   **Check that the proof proved something:** break the code on
   purpose and see the test fail. Commit before you break it.
 - Nothing is merged without the owner's explicit word.
-- Larger work starts with a design in routescope's `docs/design/`,
-  approved by the owner before any code.
-- Update a branch by rebasing on `origin/master` and pushing with
-  `--force-with-lease`. Do not merge master into it.
+- Larger work starts with a design in `docs/design/<topic>.md`, here
+  or in routescope's, approved by the owner before any code.
+- Update a branch by rebasing on the branch its pull request goes
+  into, and pushing with `--force-with-lease`. Do not merge that
+  branch into it.
 - Cite the RFC section in a comment when you write wire format logic.
   Open the RFC and check the section against its text. Never cite from
-  memory. The RFCs are in routescope's `specs/rfc/`.
-- Measure rather than recall: what a router sends, what tcpdump prints.
+  memory. The RFCs are in routescope's `specs/rfc/`, with their errata
+  in `specs/errata/`.
+- Measure rather than recall: counts, timings, what a router sends,
+  what tcpdump prints. If a command can print it, do not write it from
+  memory.
 - Work out what the code was built to do before concluding it is
   wrong. Say "I do not know why this is like this" until you know.
 - Do not delete or weaken a test to make a change pass.
 - If you find a bug you are not fixing, list it in the pull request.
+- Edit this file with the `Edit` tool, one passage at a time. A script
+  that rewrote several passages at once corrupted bgp4r's (bgp4r
+  #188); a scripted edit must check its result, not only its match.
+- A plan that spans sessions goes in this file, under "Where the work
+  is going", as phases with their status.
 - Keep this file true in the pull request that makes it false.
 - Nothing about routescope's cloud plans goes in this repository: not
   its documents, this file, branches, commits or pull requests. It is
@@ -403,17 +433,21 @@ lab, stopping a gate halfway, editing a lab's files. The reasons are in
 routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
 
 1. **An image tagged `:latest` is master.** `~/routescope/tools/vm-update.sh`
-   builds it from master. To run a branch or a commit, build it under
-   its own tag, `NAME:SHORTSHA`, with
+   builds it from master, `vtep4r` included. To run a branch or
+   a commit, build it under its own tag, `NAME:SHORTSHA`, with
    `~/routescope/tools/vm-build REPO REF --for PURPOSE`, and remove it with
    `--rm` when its runs are done (routescope `docs/vm-build.md`). Never
    build `NAME:latest` from a branch.
 2. **The checkouts in `~` stay on main or master.** vm-update pulls them.
-   Branch work happens in worktrees, never in `~/REPO`.
+   Branch work happens in worktrees, never in `~/REPO`. Leave no change
+   or untracked file there: every image built from that checkout is then
+   marked edited, and a bundle's manifest says `+edited` (routescope #564).
 3. **Do not edit `~/labs`.** To run a lab on another image or with other
    files, `routescope-labs fork LAB NAME` copies it to `~/labs/local/NAME`
    under a lab name of its own, so its containers do not collide with the
-   original's. Edit the copy, and `routescope-labs retire NAME` when done.
+   original's. A compose lab's fork shares the one compose project, so it
+   starts only when no other compose lab runs. Edit the copy, and
+   `routescope-labs retire NAME` when done.
 4. **Take the VM's lock around what disturbs others**,
    `~/routescope/tools/vm-lock` (routescope `docs/vm-lock.md`):
    - `exclusive` to restart Docker or routescope, or to stop or redeploy
