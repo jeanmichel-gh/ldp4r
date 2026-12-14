@@ -203,7 +203,7 @@ module LDP
       body = octets.byteslice(PDU::HEADER..)
       mlen = body.byteslice(2, 2).unpack1('n') + 4
       out = octets + body.byteslice(0, mlen)
-      pdu_length(out, out.bytesize - 4)
+      pdu_length(out, Codec.computed('PDU Length', out.bytesize - 4, 0xffff))
     end
   end
 end

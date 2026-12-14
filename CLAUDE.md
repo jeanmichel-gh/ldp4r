@@ -137,6 +137,7 @@ docs/               building-objects.md, daemon.md, capture.md,
     octets its length gives it: `PDU#parse`, `TLV.parse_all`,
     `FEC.parse_all`.
   - A length the codec works out must fit its field, or it raises.
+    So must one a fault helper works out (`Fault.duplicate`).
     An explicit `length:` is sent as given. The catalog test compares
     octets every way in and inside each container.
 - **Every class is built four ways:** from field values, a hash, its
