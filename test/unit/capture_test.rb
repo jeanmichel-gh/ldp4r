@@ -137,6 +137,12 @@ class Capture_Test < Test::Unit::TestCase
     assert_match(/not a pcap stream/, lines.first[:error])
   end
 
+  # A missing file is its own error, not a missing tcpdump.
+  def test_a_missing_file_says_so
+    assert_equal [1, [{ error: 'No such file or directory @ rb_sysopen - /nonexistent.pcap' }]],
+                 capture('/nonexistent.pcap')
+  end
+
   def test_the_program
     out = IO.popen([RbConfig.ruby, File.expand_path('../../exe/ldp4r', __dir__), 'capture', '-r', FIXTURE, '-c', '3'], &:read)
     assert_equal 4, out.lines.size
