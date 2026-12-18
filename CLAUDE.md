@@ -449,9 +449,9 @@ pull request with its tests.
 | 4. `ldp4rd` and `ldp4r-cli`, the kernel's routes, `ldp4r capture`, the wire test with FRR | Merged, #2 |
 | 5. `ldp4r-sim` and the fault matrix against `ldp4rd` | Merged, #2 |
 | 6. MD5 and GTSM, then targeted sessions | Merged, #2 |
-| 7. routescope: the integration, then its views | The image for it, `Dockerfile`; the integration in routescope, on its `claude/ldp-integration` |
-| 8. ldp-lab and ldp-frr; the PE–P–PE test | The labs in routescope, on its `claude/ldp-labs`; the PE–P–PE test and its gap hook on `claude/ldp-pe-p-pe` |
-| 9. FRR's column of the fault matrix, and the behaviours against it | On `claude/ldp-frr-matrix` |
+| 7. routescope: the integration, then its views | The integration is merged: the image, #3, and routescope #536 (2026-12-10). The views are not built. Their spec, routescope's `docs/design/ldp-views.md`, was begun 2026-12-18 |
+| 8. ldp-lab and ldp-frr; the PE–P–PE test | Merged: the labs, routescope #538 (2026-12-10); the PE–P–PE test and its gap hook, #5, #7, #9 and #10 |
+| 9. FRR's column of the fault matrix, and the behaviours against it | Merged, #8 |
 
 Later, each with its own design: the L3VPN over LDP lab; SR and LDP,
 coexistence then interworking (RFC 8661); LDP-IGP synchronization
