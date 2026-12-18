@@ -33,6 +33,7 @@ running, no session yet).
 
 | Path | Method | What it does |
 | --- | --- | --- |
+| `/api/info` | GET | the version, the API number, every path as `GET /api/status` or `POST /api/fault`, the event kinds and the last event's number: ldp4rd's `api.info`, in its shape |
 | `/api/status` | GET | the version, the uptime, the peer: its adjacencies, sessions, script and armed fault |
 | `/api/sent` | GET | Hellos and messages sent, by name; `send` calls; faults, by case |
 | `/api/received` | GET | Hellos and PDUs read; messages by name; each Notification's status and whether it was fatal; the last 100 PDUs; probes |
