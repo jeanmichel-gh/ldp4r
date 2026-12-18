@@ -43,7 +43,24 @@ class SimHttp_Test < Test::Unit::TestCase
     assert_equal 200, s
     assert_equal 'X-LDP4R: routescope', a[:post_header]
     assert_equal %w[/api/behave /api/fault /api/labels /api/peer /api/send /api/stop], a[:actions].keys
-    assert_equal %w[/api/catalog /api/events /api/received /api/sent /api/status], a[:reads]
+    assert_equal %w[/api/catalog /api/events /api/info /api/received /api/sent /api/status], a[:reads]
+  end
+
+  # api.info's shape, as ldp4rd answers it, so routescope's contract
+  # check reads the injector too: every path, and the events' kinds and
+  # number.
+  def test_info
+    status, info = @http.handle('GET', '/api/info')
+    assert_equal [200, LDP::VERSION, 1], [status, info[:version], info[:api]]
+    assert_equal ['GET /api/catalog', 'GET /api/events', 'GET /api/info', 'GET /api/received', 'GET /api/sent',
+                  'GET /api/status', 'POST /api/behave', 'POST /api/fault', 'POST /api/labels', 'POST /api/peer',
+                  'POST /api/send', 'POST /api/stop'], info[:methods]
+    assert_equal %w[peer behave send fault armed labels session received stop overflow], info[:event_kinds]
+    assert_equal 0, info[:event_seq]
+    @http.handle('POST', '/api/peer', POST, '{"interface":"e0","address":"10.1.0.9"}')
+    assert_equal @net.sim.events.seq, @http.handle('GET', '/api/info')[1][:event_seq]
+    assert_operator @net.sim.events.seq, :>, 0
+    assert_equal 405, @http.handle('POST', '/api/info', POST, '{}')[0]
   end
 
   def test_reads_run_on_the_loop

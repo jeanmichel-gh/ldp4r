@@ -56,7 +56,7 @@ module LDP
       HEADER = 'x-ldp4r'
       HEADER_VALUE = 'routescope'
 
-      READS = { '/api/status' => :status, '/api/sent' => :sent, '/api/received' => :received,
+      READS = { '/api/info' => :info, '/api/status' => :status, '/api/sent' => :sent, '/api/received' => :received,
                 '/api/catalog' => :catalog, '/api/events' => :events_since }.freeze
       ACTIONS = { '/api/send' => 'send', '/api/fault' => 'fault', '/api/peer' => 'peer',
                   '/api/behave' => 'behave', '/api/labels' => 'labels', '/api/stop' => 'stop' }.freeze
@@ -123,6 +123,16 @@ module LDP
                 post_header: "#{HEADER.upcase}: #{HEADER_VALUE}" }]
       end
 
+      # ldp4rd's api.info, in the same shape, so routescope checks the
+      # injector as it checks the daemon (routescope docs/contract.md):
+      # the version, the API number, each path as "GET /api/status" or
+      # "POST /api/fault", the event kinds and the last event's number.
+      def info
+        { version: LDP::VERSION, api: VERSION,
+          methods: (READS.keys.map { "GET #{_1}" } + ACTIONS.keys.map { "POST #{_1}" }).sort,
+          event_kinds: @injector.events.kinds.map(&:to_s), event_seq: @injector.events.seq }
+      end
+
       private
 
       def dispatch(method, path, headers, body)
@@ -134,6 +144,7 @@ module LDP
 
           read = READS[route]
           q = params(query)
+          return [200, info] if read == :info
           return [200, run { read == :events_since ? @injector.events_since(q) : @injector.public_send(read) }]
         end
         action = ACTIONS[route]
