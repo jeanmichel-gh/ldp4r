@@ -8,7 +8,7 @@ Gem::Specification.new do |s|
   s.description = 'A pure Ruby library to build, parse and send LDP (RFC 5036), ' \
                   'valid or not, for routing labs and protocol tests.'
   s.homepage = 'https://github.com/jeanmichel-gh/ldp4r'
-  s.license = 'GPL-3.0-or-later'
+  s.license = 'BSD-2-Clause'
   s.require_paths = ['.']
   s.bindir = 'exe'
   s.executables = %w[ldp4rd ldp4r-cli ldp4r ldp4r-sim]
